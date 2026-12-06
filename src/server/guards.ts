@@ -1,0 +1,165 @@
+import crypto from "node:crypto";
+import { gunzipSync } from "node:zlib";
+import {
+  SESSION_REPLAY_LIMITS,
+  detectInAppBrowser,
+  isAutomationBrandHeader,
+  isAutomationUserAgent,
+  isPrefetchPurpose,
+  parseCountryCode,
+  validateRrwebEventArray,
+  type ReplayInAppBrowser,
+} from "../core";
+import { getHeader, type HeaderBag } from "./auth";
+
+export interface OriginGuardOptions {
+  allowedOrigins: readonly string[];
+  /** Allow mobile native clients (iOS/Android) that omit browser Origin headers. */
+  allowNativeClients?: boolean;
+  /** Optional static client key checked on `x-replay-client-key` for native clients. */
+  mobileClientKey?: string | null;
+}
+
+export function isAllowedReplayOrigin(
+  headers: HeaderBag,
+  options: OriginGuardOptions
+): boolean {
+  const origin = getHeader(headers, "origin");
+  const referer = getHeader(headers, "referer");
+  const candidate = origin || referer;
+
+  if (!candidate) {
+    if (!options.allowNativeClients) return false;
+    const platform = (getHeader(headers, "x-replay-platform") ?? "")
+      .trim()
+      .toLowerCase();
+    if (platform !== "ios" && platform !== "android") return false;
+    const expectedMobileKey = options.mobileClientKey?.trim();
+    if (expectedMobileKey) {
+      const provided = (getHeader(headers, "x-replay-client-key") ?? "").trim();
+      const a = Buffer.from(provided, "utf8");
+      const b = Buffer.from(expectedMobileKey, "utf8");
+      if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return false;
+    }
+    return true;
+  }
+
+  try {
+    const parsedOrigin = new URL(candidate).origin;
+    const allowedSet = new Set(
+      options.allowedOrigins
+        .map((o) => {
+          try {
+            return new URL(o).origin;
+          } catch {
+            return "";
+          }
+        })
+        .filter(Boolean)
+    );
+    return allowedSet.has(parsedOrigin);
+  } catch {
+    return false;
+  }
+}
+
+export function isBotOrPrefetchHeaders(headers: HeaderBag): boolean {
+  const ua = getHeader(headers, "user-agent") ?? "";
+  if (isAutomationUserAgent(ua)) return true;
+
+  const secChUa = getHeader(headers, "sec-ch-ua") ?? "";
+  if (isAutomationBrandHeader(secChUa)) return true;
+
+  const purpose = [
+    getHeader(headers, "purpose") ?? "",
+    getHeader(headers, "sec-purpose") ?? "",
+    getHeader(headers, "x-purpose") ?? "",
+  ].join(" ");
+  if (isPrefetchPurpose(purpose)) return true;
+
+  return false;
+}
+
+export function extractCountryCode(headers: HeaderBag): string | null {
+  const raw =
+    getHeader(headers, "cf-ipcountry") ??
+    getHeader(headers, "x-vercel-ip-country") ??
+    getHeader(headers, "cloudfront-viewer-country");
+  return parseCountryCode(raw);
+}
+
+export function extractInAppBrowser(headers: HeaderBag): ReplayInAppBrowser | null {
+  return detectInAppBrowser(getHeader(headers, "user-agent") ?? "");
+}
+
+export function decodeChunkMeta(
+  headers: HeaderBag,
+  queryParamM?: string | null
+): unknown {
+  const headerRaw = getHeader(headers, "x-replay-meta");
+  if (headerRaw && headerRaw.trim()) {
+    const trimmed = headerRaw.trim();
+    try {
+      return JSON.parse(Buffer.from(trimmed, "base64url").toString("utf8"));
+    } catch {
+      try {
+        return JSON.parse(trimmed);
+      } catch {
+        return null;
+      }
+    }
+  }
+  if (queryParamM && queryParamM.trim()) {
+    try {
+      return JSON.parse(
+        Buffer.from(queryParamM.trim(), "base64url").toString("utf8")
+      );
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+/**
+ * Safely validate a gzipped rrweb chunk buffer against gzip bombs, oversized
+ * payloads, and malformed JSON.
+ */
+export function validateGzippedRrwebChunk(
+  compressed: Buffer | Uint8Array
+):
+  | { ok: true; decompressedBytes: number; eventCount: number }
+  | { ok: false; reason: string } {
+  const buf = Buffer.isBuffer(compressed)
+    ? compressed
+    : Buffer.from(compressed);
+  if (buf.length === 0) return { ok: false, reason: "empty_chunk" };
+  if (buf.length > SESSION_REPLAY_LIMITS.maxChunkCompressedBytes) {
+    return { ok: false, reason: "compressed_too_large" };
+  }
+  if (buf.length < 2 || buf[0] !== 0x1f || buf[1] !== 0x8b) {
+    return { ok: false, reason: "not_gzip" };
+  }
+
+  let raw: Buffer;
+  try {
+    raw = gunzipSync(buf, {
+      maxOutputLength: SESSION_REPLAY_LIMITS.maxChunkDecompressedBytes,
+    });
+  } catch {
+    return { ok: false, reason: "gunzip_failed_or_too_large" };
+  }
+
+  try {
+    const parsed: unknown = JSON.parse(raw.toString("utf8"));
+    const arrCheck = validateRrwebEventArray(parsed);
+    if (!arrCheck.ok) return arrCheck;
+    return {
+      ok: true,
+      decompressedBytes: raw.length,
+      eventCount: arrCheck.eventCount,
+    };
+  } catch {
+    return { ok: false, reason: "invalid_json" };
+  }
+}

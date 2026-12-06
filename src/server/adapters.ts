@@ -1,0 +1,553 @@
+import {
+  SESSION_REPLAY_LIMITS,
+  chunkMetaSchema,
+  heatmapBatchSchema,
+  heatmapQuerySchema,
+  isSyntheticClickBatch,
+  replayListQuerySchema,
+  replaySessionIdSchema,
+} from "../core";
+import type { HeaderBag } from "./auth";
+import {
+  decodeChunkMeta,
+  extractCountryCode,
+  extractInAppBrowser,
+  isAllowedReplayOrigin,
+  isBotOrPrefetchHeaders,
+  validateGzippedRrwebChunk,
+} from "./guards";
+import type { ReplayService } from "./service";
+
+const INTERNAL_HEADERS: Record<string, string> = {
+  "X-Robots-Tag": "noindex, nofollow",
+  "Cache-Control": "private, no-store",
+};
+
+function jsonResponse(
+  body: unknown,
+  status = 200,
+  extraHeaders?: Record<string, string>
+): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: {
+      "Content-Type": "application/json; charset=utf-8",
+      ...extraHeaders,
+    },
+  });
+}
+
+function searchParamsToObject(
+  params: URLSearchParams
+): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [k, v] of params.entries()) {
+    if (v !== "") out[k] = v;
+  }
+  return out;
+}
+
+export interface NextReplayAdapterOptions {
+  /**
+   * Optional admin authorization predicate for `/api/internal/replays` and
+   * `/api/internal/heatmaps` (e.g. session cookie admin check). If omitted or
+   * returning false, falls back to static `INTERNAL_REPLAYS_MCP_KEY`.
+   */
+  authorizeAdmin?: (request: Request) => Promise<boolean> | boolean;
+  /** Optional rate limiter hook returning false when request should be rejected with 429. */
+  checkRateLimit?: (
+    request: Request,
+    bucket: "heatmap" | "chunk" | "internal"
+  ) => Promise<boolean> | boolean;
+  onError?: (context: string, error: unknown) => void;
+}
+
+export function createNextReplayHandlers(
+  service: ReplayService,
+  options: NextReplayAdapterOptions = {}
+) {
+  const checkAdminOrKey = async (request: Request): Promise<Response | null> => {
+    const keyRes = service.verifyMcpKey(request.headers);
+    if (keyRes.ok) return null;
+    if (options.authorizeAdmin) {
+      const ok = await options.authorizeAdmin(request);
+      if (ok) return null;
+    }
+    return jsonResponse(
+      { error: "Admin sign-in or internal API key required." },
+      keyRes.status === 503 && !options.authorizeAdmin ? 503 : 401,
+      INTERNAL_HEADERS
+    );
+  };
+
+  return {
+    async handleHeatmapPost(request: Request): Promise<Response> {
+      if (!service.isEnabled()) return new Response(null, { status: 204 });
+      if (options.checkRateLimit) {
+        const allowed = await options.checkRateLimit(request, "heatmap");
+        if (!allowed) return jsonResponse({ error: "rate_limited" }, 429);
+      }
+      if (
+        !isAllowedReplayOrigin(request.headers, {
+          allowedOrigins: service.allowedOrigins,
+          allowNativeClients: service.allowNativeClients,
+          mobileClientKey: service.mobileClientKey,
+        }) ||
+        isBotOrPrefetchHeaders(request.headers)
+      ) {
+        return new Response(null, { status: 204 });
+      }
+
+      const rawText = await request.text();
+      if (Buffer.byteLength(rawText, "utf8") > 128 * 1024) {
+        return jsonResponse({ error: "payload_too_large" }, 413);
+      }
+
+      let rawObj: unknown;
+      try {
+        rawObj = JSON.parse(rawText);
+      } catch {
+        return jsonResponse({ error: "invalid_json" }, 400);
+      }
+
+      const parsed = heatmapBatchSchema.safeParse(rawObj);
+      if (!parsed.success) {
+        return jsonResponse(
+          { error: "invalid_payload", issues: parsed.error.issues.slice(0, 5) },
+          400
+        );
+      }
+      if (!service.isAllowedPath(parsed.data.path)) {
+        return new Response(null, { status: 204 });
+      }
+      if (isSyntheticClickBatch(parsed.data.events)) {
+        return new Response(null, { status: 204 });
+      }
+
+      try {
+        const result = await service.ingestHeatmapBatch(parsed.data, {
+          country: extractCountryCode(request.headers),
+          inAppBrowser: extractInAppBrowser(request.headers),
+        });
+        return jsonResponse(
+          { ok: true, acceptedEvents: result.acceptedEvents },
+          202
+        );
+      } catch (err) {
+        options.onError?.("replays/heatmap", err);
+        return jsonResponse({ error: "ingest_failed" }, 500);
+      }
+    },
+
+    async handleChunkPost(request: Request): Promise<Response> {
+      if (!service.isEnabled()) return new Response(null, { status: 204 });
+      if (options.checkRateLimit) {
+        const allowed = await options.checkRateLimit(request, "chunk");
+        if (!allowed) return jsonResponse({ error: "rate_limited" }, 429);
+      }
+      if (
+        !isAllowedReplayOrigin(request.headers, {
+          allowedOrigins: service.allowedOrigins,
+          allowNativeClients: service.allowNativeClients,
+          mobileClientKey: service.mobileClientKey,
+        }) ||
+        isBotOrPrefetchHeaders(request.headers)
+      ) {
+        return new Response(null, { status: 204 });
+      }
+
+      const url = new URL(request.url);
+      const metaRaw = decodeChunkMeta(request.headers, url.searchParams.get("m"));
+      const metaParsed = chunkMetaSchema.safeParse(metaRaw);
+      if (!metaParsed.success) {
+        return jsonResponse({ error: "invalid_chunk_meta" }, 400);
+      }
+      if (!service.isAllowedPath(metaParsed.data.path)) {
+        return new Response(null, { status: 204 });
+      }
+
+      const ab = await request.arrayBuffer();
+      if (ab.byteLength > SESSION_REPLAY_LIMITS.maxChunkCompressedBytes + 4096) {
+        return jsonResponse({ error: "compressed_too_large" }, 413);
+      }
+      const bodyBuf = Buffer.from(ab);
+      const valid = validateGzippedRrwebChunk(bodyBuf);
+      if (!valid.ok) {
+        return jsonResponse({ error: valid.reason }, 400);
+      }
+
+      try {
+        const result = await service.ingestReplayChunk(metaParsed.data, bodyBuf, {
+          country: extractCountryCode(request.headers),
+          inAppBrowser: extractInAppBrowser(request.headers),
+        });
+        if (!result.accepted) {
+          return jsonResponse({ ok: false, reason: result.reason }, 202);
+        }
+        return jsonResponse(
+          {
+            ok: true,
+            chunkCount: result.chunkCount,
+            totalBytes: result.totalBytes,
+          },
+          202
+        );
+      } catch (err) {
+        options.onError?.("replays/chunk", err);
+        return jsonResponse({ error: "chunk_ingest_failed" }, 500);
+      }
+    },
+
+    async handleListReplaysGet(request: Request): Promise<Response> {
+      const denied = await checkAdminOrKey(request);
+      if (denied) return denied;
+      const url = new URL(request.url);
+      const parsed = replayListQuerySchema.safeParse(
+        searchParamsToObject(url.searchParams)
+      );
+      if (!parsed.success) {
+        return jsonResponse(
+          { error: "invalid_query", issues: parsed.error.issues },
+          400,
+          INTERNAL_HEADERS
+        );
+      }
+      try {
+        const data = await service.listReplays(parsed.data);
+        return jsonResponse(data, 200, INTERNAL_HEADERS);
+      } catch (err) {
+        options.onError?.("internal/replays", err);
+        return jsonResponse({ error: "list_failed" }, 500, INTERNAL_HEADERS);
+      }
+    },
+
+    async handleReplayDetailGet(
+      request: Request,
+      sessionId: string
+    ): Promise<Response> {
+      const denied = await checkAdminOrKey(request);
+      if (denied) return denied;
+      const parsedId = replaySessionIdSchema.safeParse(sessionId);
+      if (!parsedId.success) {
+        return jsonResponse(
+          { error: "invalid_session_id" },
+          400,
+          INTERNAL_HEADERS
+        );
+      }
+      try {
+        const detail = await service.getReplayDetail(parsedId.data);
+        if (!detail) {
+          return jsonResponse({ error: "not_found" }, 404, INTERNAL_HEADERS);
+        }
+        return jsonResponse(detail, 200, INTERNAL_HEADERS);
+      } catch (err) {
+        options.onError?.("internal/replays/:id", err);
+        return jsonResponse({ error: "get_failed" }, 500, INTERNAL_HEADERS);
+      }
+    },
+
+    async handleReplayDelete(
+      request: Request,
+      sessionId: string
+    ): Promise<Response> {
+      const denied = await checkAdminOrKey(request);
+      if (denied) return denied;
+      const parsedId = replaySessionIdSchema.safeParse(sessionId);
+      if (!parsedId.success) {
+        return jsonResponse(
+          { error: "invalid_session_id" },
+          400,
+          INTERNAL_HEADERS
+        );
+      }
+      try {
+        const deleted = await service.deleteReplay(parsedId.data);
+        if (!deleted) {
+          return jsonResponse({ error: "not_found" }, 404, INTERNAL_HEADERS);
+        }
+        return jsonResponse(
+          { ok: true, deleted: parsedId.data },
+          200,
+          INTERNAL_HEADERS
+        );
+      } catch (err) {
+        options.onError?.("internal/replays/:id:delete", err);
+        return jsonResponse({ error: "delete_failed" }, 500, INTERNAL_HEADERS);
+      }
+    },
+
+    async handleHeatmapSummaryGet(request: Request): Promise<Response> {
+      const denied = await checkAdminOrKey(request);
+      if (denied) return denied;
+      const url = new URL(request.url);
+      const parsed = heatmapQuerySchema.safeParse(
+        searchParamsToObject(url.searchParams)
+      );
+      if (!parsed.success) {
+        return jsonResponse(
+          { error: "invalid_query", issues: parsed.error.issues },
+          400,
+          INTERNAL_HEADERS
+        );
+      }
+      try {
+        const summary = await service.getHeatmapSummary(parsed.data);
+        return jsonResponse(summary, 200, INTERNAL_HEADERS);
+      } catch (err) {
+        options.onError?.("internal/heatmaps", err);
+        return jsonResponse({ error: "heatmap_failed" }, 500, INTERNAL_HEADERS);
+      }
+    },
+  };
+}
+
+export interface ExpressLikeRequest {
+  headers: HeaderBag;
+  query?: Record<string, unknown>;
+  params?: Record<string, string>;
+  body?: unknown;
+}
+
+export interface ExpressLikeResponse {
+  status(code: number): ExpressLikeResponse;
+  setHeader?(name: string, value: string): unknown;
+  json(body: unknown): unknown;
+  end(): unknown;
+}
+
+export interface ExpressReplayAdapterOptions {
+  authorizeAdmin?: (req: ExpressLikeRequest) => Promise<boolean> | boolean;
+  onError?: (context: string, error: unknown) => void;
+}
+
+function setInternalHeaders(res: ExpressLikeResponse) {
+  res.setHeader?.("X-Robots-Tag", "noindex, nofollow");
+  res.setHeader?.("Cache-Control", "private, no-store");
+}
+
+export function createExpressReplayHandlers(
+  service: ReplayService,
+  options: ExpressReplayAdapterOptions = {}
+) {
+  const checkAdminOrKey = async (
+    req: ExpressLikeRequest,
+    res: ExpressLikeResponse
+  ): Promise<boolean> => {
+    setInternalHeaders(res);
+    const keyRes = service.verifyMcpKey(req.headers);
+    if (keyRes.ok) return true;
+    if (options.authorizeAdmin) {
+      const ok = await options.authorizeAdmin(req);
+      if (ok) return true;
+    }
+    res
+      .status(keyRes.status === 503 && !options.authorizeAdmin ? 503 : 401)
+      .json({ error: "Admin sign-in or internal API key required." });
+    return false;
+  };
+
+  return {
+    async heatmapPost(
+      req: ExpressLikeRequest,
+      res: ExpressLikeResponse
+    ): Promise<void> {
+      if (!service.isEnabled()) {
+        res.status(204).end();
+        return;
+      }
+      if (
+        !isAllowedReplayOrigin(req.headers, {
+          allowedOrigins: service.allowedOrigins,
+          allowNativeClients: service.allowNativeClients,
+          mobileClientKey: service.mobileClientKey,
+        }) ||
+        isBotOrPrefetchHeaders(req.headers)
+      ) {
+        res.status(204).end();
+        return;
+      }
+
+      let rawObj: unknown = req.body;
+      if (typeof rawObj === "string") {
+        try {
+          rawObj = JSON.parse(rawObj);
+        } catch {
+          res.status(400).json({ error: "invalid_json" });
+          return;
+        }
+      }
+      const parsed = heatmapBatchSchema.safeParse(rawObj);
+      if (!parsed.success) {
+        res.status(400).json({
+          error: "invalid_payload",
+          issues: parsed.error.issues.slice(0, 5),
+        });
+        return;
+      }
+      if (
+        !service.isAllowedPath(parsed.data.path) ||
+        isSyntheticClickBatch(parsed.data.events)
+      ) {
+        res.status(204).end();
+        return;
+      }
+      try {
+        const result = await service.ingestHeatmapBatch(parsed.data, {
+          country: extractCountryCode(req.headers),
+          inAppBrowser: extractInAppBrowser(req.headers),
+        });
+        res.status(202).json({ ok: true, acceptedEvents: result.acceptedEvents });
+      } catch (err) {
+        options.onError?.("replays/heatmap", err);
+        res.status(500).json({ error: "ingest_failed" });
+      }
+    },
+
+    async chunkPost(
+      req: ExpressLikeRequest,
+      res: ExpressLikeResponse
+    ): Promise<void> {
+      if (!service.isEnabled()) {
+        res.status(204).end();
+        return;
+      }
+      if (
+        !isAllowedReplayOrigin(req.headers, {
+          allowedOrigins: service.allowedOrigins,
+          allowNativeClients: service.allowNativeClients,
+          mobileClientKey: service.mobileClientKey,
+        }) ||
+        isBotOrPrefetchHeaders(req.headers)
+      ) {
+        res.status(204).end();
+        return;
+      }
+      const qm = typeof req.query?.m === "string" ? req.query.m : null;
+      const metaRaw = decodeChunkMeta(req.headers, qm);
+      const metaParsed = chunkMetaSchema.safeParse(metaRaw);
+      if (!metaParsed.success) {
+        res.status(400).json({ error: "invalid_chunk_meta" });
+        return;
+      }
+      if (!service.isAllowedPath(metaParsed.data.path)) {
+        res.status(204).end();
+        return;
+      }
+      const bodyBuf = Buffer.isBuffer(req.body)
+        ? req.body
+        : req.body instanceof Uint8Array
+          ? Buffer.from(req.body)
+          : Buffer.alloc(0);
+      const valid = validateGzippedRrwebChunk(bodyBuf);
+      if (!valid.ok) {
+        res.status(400).json({ error: valid.reason });
+        return;
+      }
+      try {
+        const result = await service.ingestReplayChunk(metaParsed.data, bodyBuf, {
+          country: extractCountryCode(req.headers),
+          inAppBrowser: extractInAppBrowser(req.headers),
+        });
+        if (!result.accepted) {
+          res.status(202).json({ ok: false, reason: result.reason });
+          return;
+        }
+        res.status(202).json({
+          ok: true,
+          chunkCount: result.chunkCount,
+          totalBytes: result.totalBytes,
+        });
+      } catch (err) {
+        options.onError?.("replays/chunk", err);
+        res.status(500).json({ error: "chunk_ingest_failed" });
+      }
+    },
+
+    async listReplaysGet(
+      req: ExpressLikeRequest,
+      res: ExpressLikeResponse
+    ): Promise<void> {
+      if (!(await checkAdminOrKey(req, res))) return;
+      const parsed = replayListQuerySchema.safeParse(req.query ?? {});
+      if (!parsed.success) {
+        res
+          .status(400)
+          .json({ error: "invalid_query", issues: parsed.error.issues });
+        return;
+      }
+      try {
+        res.status(200).json(await service.listReplays(parsed.data));
+      } catch (err) {
+        options.onError?.("internal/replays", err);
+        res.status(500).json({ error: "list_failed" });
+      }
+    },
+
+    async replayDetailGet(
+      req: ExpressLikeRequest,
+      res: ExpressLikeResponse
+    ): Promise<void> {
+      if (!(await checkAdminOrKey(req, res))) return;
+      const parsedId = replaySessionIdSchema.safeParse(req.params?.sessionId);
+      if (!parsedId.success) {
+        res.status(400).json({ error: "invalid_session_id" });
+        return;
+      }
+      try {
+        const detail = await service.getReplayDetail(parsedId.data);
+        if (!detail) {
+          res.status(404).json({ error: "not_found" });
+          return;
+        }
+        res.status(200).json(detail);
+      } catch (err) {
+        options.onError?.("internal/replays/:id", err);
+        res.status(500).json({ error: "get_failed" });
+      }
+    },
+
+    async replayDelete(
+      req: ExpressLikeRequest,
+      res: ExpressLikeResponse
+    ): Promise<void> {
+      if (!(await checkAdminOrKey(req, res))) return;
+      const parsedId = replaySessionIdSchema.safeParse(req.params?.sessionId);
+      if (!parsedId.success) {
+        res.status(400).json({ error: "invalid_session_id" });
+        return;
+      }
+      try {
+        const deleted = await service.deleteReplay(parsedId.data);
+        if (!deleted) {
+          res.status(404).json({ error: "not_found" });
+          return;
+        }
+        res.status(200).json({ ok: true, deleted: parsedId.data });
+      } catch (err) {
+        options.onError?.("internal/replays/:id:delete", err);
+        res.status(500).json({ error: "delete_failed" });
+      }
+    },
+
+    async heatmapSummaryGet(
+      req: ExpressLikeRequest,
+      res: ExpressLikeResponse
+    ): Promise<void> {
+      if (!(await checkAdminOrKey(req, res))) return;
+      const parsed = heatmapQuerySchema.safeParse(req.query ?? {});
+      if (!parsed.success) {
+        res
+          .status(400)
+          .json({ error: "invalid_query", issues: parsed.error.issues });
+        return;
+      }
+      try {
+        res.status(200).json(await service.getHeatmapSummary(parsed.data));
+      } catch (err) {
+        options.onError?.("internal/heatmaps", err);
+        res.status(500).json({ error: "heatmap_failed" });
+      }
+    },
+  };
+}
