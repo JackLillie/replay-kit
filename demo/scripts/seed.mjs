@@ -42,6 +42,7 @@ async function type(page, selector, text) {
 }
 
 const DESKTOP = { width: 1280, height: 800 };
+const SMALL_DESKTOP = { width: 1120, height: 720 };
 const WIDE = { width: 1440, height: 900 };
 const PHONE = { width: 390, height: 844 };
 const BIG_PHONE = { width: 412, height: 915 };
@@ -49,9 +50,9 @@ const BIG_PHONE = { width: 412, height: 915 };
 // `keep: true` visits keep their recording; the others keep clicks and steps only,
 // as they would in production when the recording sample is below 100%.
 const VISITS = [
-  { name: "desktop: dead click, then rage on Apply code", keep: true, age: 9, viewport: DESKTOP, query: "?utm_source=newsletter&utm_campaign=winter-packs",
+  { name: "desktop: dead click, then rage on Apply code", keep: true, age: 9, viewport: SMALL_DESKTOP, query: "?utm_source=newsletter&utm_campaign=winter-packs",
     run: async (p) => {
-      await p.mouse.move(640, 300, { steps: 10 }); await sleep(800);
+      await p.mouse.move(560, 300, { steps: 10 }); await sleep(800);
       await click(p, id("hero-choose-plan"), { after: 800 });
       await wheel(p, -260, 4);
       await click(p, `${id("gpx-v2-badge")} >> nth=1`, { after: 700 });

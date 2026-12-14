@@ -117,8 +117,10 @@ function friendlyLabel(
   sectionKey: string | null
 ): string {
   if (!targetKey) return sectionKey || "Page";
+  // Keep the developer's own id as written, so it can be searched for in the codebase
+  // and matches what the dashboards show.
   const m = targetKey.match(/\[data-track-id="([^"]+)"\]/);
-  if (m?.[1]) return m[1].replace(/[-_]+/g, " ");
+  if (m?.[1]) return m[1];
   return redactPiiText(targetKey).slice(0, 80);
 }
 
@@ -1120,7 +1122,7 @@ export class ReplayService {
         inAppBrowser: s.inAppBrowser,
         country: s.country,
         utmCampaign: s.utmCampaign,
-        durationSec: Math.round(s.durationMs / 1000),
+        durationSec: Math.floor(s.durationMs / 1000),
         maxScrollPct: s.maxScrollPct,
         clicks: s.clickCount,
         rageClicks: s.rageClickCount,
@@ -1239,7 +1241,7 @@ export class ReplayService {
         utmSource: session.utmSource,
         utmMedium: session.utmMedium,
         utmCampaign: session.utmCampaign,
-        durationSec: Math.round(session.durationMs / 1000),
+        durationSec: Math.floor(session.durationMs / 1000),
         maxScrollPct: session.maxScrollPct,
         clicks: session.clickCount,
         rageClicks: session.rageClickCount,

@@ -708,7 +708,7 @@ export function ReplayDashboard(props: ReplayDashboardProps) {
           </label>
         </div>
 
-        <div className="rk-toolbar-right">
+        <div className="rk-toolbar-stats">
           <span>
             {total} {total === 1 ? "session" : "sessions"},
           </span>
@@ -724,11 +724,15 @@ export function ReplayDashboard(props: ReplayDashboardProps) {
             <option value="most_clicks">most clicks first</option>
             <option value="deepest_scroll">deepest scroll first</option>
           </select>
-          <button type="button" className="rk-btn" onClick={() => void loadList()}>
-            <RefreshIcon size={13} />
-            Refresh
-          </button>
         </div>
+        <button
+          type="button"
+          className="rk-btn rk-toolbar-refresh"
+          onClick={() => void loadList()}
+        >
+          <RefreshIcon size={13} />
+          Refresh
+        </button>
       </div>
 
       {error ? (
@@ -763,7 +767,6 @@ export function ReplayDashboard(props: ReplayDashboardProps) {
                 const sub = [
                   s.hasReplay ? "" : "no recording",
                   s.platform !== "web" ? s.platform : "",
-                  s.country || "",
                 ]
                   .filter(Boolean)
                   .join(", ");
@@ -775,15 +778,20 @@ export function ReplayDashboard(props: ReplayDashboardProps) {
                     aria-pressed={active}
                     className={`rk-srow${active ? " rk-active" : ""}`}
                   >
-                    <span className="rk-srow-when">
-                      {s.deviceType === "mobile" ? (
-                        <SmartphoneIcon size={14} />
-                      ) : s.deviceType === "tablet" ? (
-                        <TabletIcon size={14} />
-                      ) : (
-                        <MonitorIcon size={14} />
-                      )}
-                      {formatRelativeAge(s.startedAt)}
+                    <span className="rk-srow-two">
+                      <span className="rk-srow-when">
+                        {s.deviceType === "mobile" ? (
+                          <SmartphoneIcon size={14} />
+                        ) : s.deviceType === "tablet" ? (
+                          <TabletIcon size={14} />
+                        ) : (
+                          <MonitorIcon size={14} />
+                        )}
+                        {formatRelativeAge(s.startedAt)}
+                      </span>
+                      <span className="rk-srow-sub rk-srow-country">
+                        {s.country || "\u00a0"}
+                      </span>
                     </span>
                     <span className="rk-srow-two">
                       <span
@@ -932,6 +940,10 @@ export function ReplayDashboard(props: ReplayDashboardProps) {
                       {formatDuration(t)}
                     </span>
                   ))}
+                  {marks.length > 0 &&
+                  toPct(visitTotalMs) - toPct(marks[marks.length - 1]) > 9 ? (
+                    <span className="rk-tape-end">{formatDuration(visitTotalMs)}</span>
+                  ) : null}
                 </div>
                 {TAPE_LANES.map((l) => (
                   <div key={l.lane} className="rk-tape-lane">

@@ -52,6 +52,7 @@ export function HeatmapDashboard(props: HeatmapDashboardProps) {
   const [iframeDocHeight, setIframeDocHeight] = useState(1800);
   const [fit, setFit] = useState(1);
   const [offPage, setOffPage] = useState(0);
+  const [filtersOpen, setFiltersOpen] = useState(false);
 
   const mountedRef = useRef(true);
   const stageRef = useRef<HTMLDivElement | null>(null);
@@ -244,6 +245,25 @@ export function HeatmapDashboard(props: HeatmapDashboardProps) {
       return null;
     };
 
+    if (data.avgFoldPx > 0 && data.avgFoldPx < height) {
+      drawCtx.save();
+      drawCtx.setLineDash([8, 6]);
+      drawCtx.strokeStyle = "rgba(20, 24, 28, 0.85)";
+      drawCtx.lineWidth = 2;
+      drawCtx.beginPath();
+      drawCtx.moveTo(0, data.avgFoldPx);
+      drawCtx.lineTo(width, data.avgFoldPx);
+      drawCtx.stroke();
+      const foldLabel = `Average fold, ${data.avgFoldPx}px`;
+      drawCtx.font = "600 12px system-ui, sans-serif";
+      const labelW = Math.ceil(drawCtx.measureText(foldLabel).width) + 14;
+      drawCtx.fillStyle = "#14181C";
+      drawCtx.fillRect(8, data.avgFoldPx - 24, labelW, 20);
+      drawCtx.fillStyle = "#FFFFFF";
+      drawCtx.fillText(foldLabel, 15, data.avgFoldPx - 10);
+      drawCtx.restore();
+    }
+
     const radius = viewport === "mobile" ? 24 : 30;
     // Ordinary clicks first, then dead clicks, then rage clicks, so problems stay visible.
     const weight = (kind: string) =>
@@ -270,8 +290,10 @@ export function HeatmapDashboard(props: HeatmapDashboardProps) {
         grad.addColorStop(0.5, "rgba(224, 142, 11, 0.3)");
         grad.addColorStop(1, "rgba(224, 142, 11, 0)");
       } else {
-        grad.addColorStop(0, "rgba(31, 111, 235, 0.6)");
-        grad.addColorStop(0.5, "rgba(31, 111, 235, 0.24)");
+        // A light core keeps clicks visible on dark buttons as well as on white.
+        grad.addColorStop(0, "rgba(186, 214, 255, 0.95)");
+        grad.addColorStop(0.2, "rgba(31, 111, 235, 0.66)");
+        grad.addColorStop(0.55, "rgba(31, 111, 235, 0.24)");
         grad.addColorStop(1, "rgba(31, 111, 235, 0)");
       }
       drawCtx.fillStyle = grad;
@@ -298,8 +320,9 @@ export function HeatmapDashboard(props: HeatmapDashboardProps) {
       data.clickClusters.slice(0, 5).forEach((c, i) => {
         const rect = rectCache.get(c.targetKey);
         if (!rect) return;
-        const x = Math.max(10, rect.left + 1);
-        const y = Math.max(10, rect.top + 1);
+        // Just outside the element's top-left corner, clear of the heat on it.
+        const x = Math.max(10, rect.left - 7);
+        const y = Math.max(10, rect.top - 7);
         drawCtx.fillStyle = "#14181C";
         drawCtx.fillRect(x - 9, y - 9, 18, 18);
         drawCtx.fillStyle = "#FFFFFF";
@@ -310,24 +333,6 @@ export function HeatmapDashboard(props: HeatmapDashboardProps) {
     }
     setOffPage((prev) => (prev === missing ? prev : missing));
 
-    if (data.avgFoldPx > 0 && data.avgFoldPx < height) {
-      drawCtx.save();
-      drawCtx.setLineDash([8, 6]);
-      drawCtx.strokeStyle = "rgba(20, 24, 28, 0.85)";
-      drawCtx.lineWidth = 2;
-      drawCtx.beginPath();
-      drawCtx.moveTo(0, data.avgFoldPx);
-      drawCtx.lineTo(width, data.avgFoldPx);
-      drawCtx.stroke();
-      const foldLabel = `Average fold, ${data.avgFoldPx}px`;
-      drawCtx.font = "600 12px system-ui, sans-serif";
-      const labelW = Math.ceil(drawCtx.measureText(foldLabel).width) + 14;
-      drawCtx.fillStyle = "#14181C";
-      drawCtx.fillRect(8, data.avgFoldPx - 24, labelW, 20);
-      drawCtx.fillStyle = "#FFFFFF";
-      drawCtx.fillText(foldLabel, 15, data.avgFoldPx - 10);
-      drawCtx.restore();
-    }
   }, [data, preset.height, preset.width, viewport]);
 
   const drawHeatmapCanvasRef = useRef(drawHeatmapCanvas);
@@ -346,90 +351,100 @@ export function HeatmapDashboard(props: HeatmapDashboardProps) {
 
   return (
     <div className="rk-workspace">
-      <div className="rk-toolbar">
-        <select
-          value={path}
-          onChange={(e) => setPath(e.target.value)}
-          className="rk-select"
-          aria-label="Page"
+      <div className={`rk-toolbar${filtersOpen ? " rk-filters-open" : ""}`}>
+        <button
+          type="button"
+          className="rk-btn rk-filters-toggle"
+          aria-expanded={filtersOpen}
+          onClick={() => setFiltersOpen((v) => !v)}
         >
-          {trackedPaths.map((p) => (
-            <option key={p} value={p}>
-              {p}
-            </option>
-          ))}
-        </select>
+          Filters
+        </button>
+        <div className="rk-filters">
+          <select
+            value={path}
+            onChange={(e) => setPath(e.target.value)}
+            className="rk-select"
+            aria-label="Page"
+          >
+            {trackedPaths.map((p) => (
+              <option key={p} value={p}>
+                {p}
+              </option>
+            ))}
+          </select>
 
-        <div className="rk-segmented" role="group" aria-label="Screen size">
-          <button
-            type="button"
-            onClick={() => setViewport("mobile")}
-            aria-pressed={viewport === "mobile"}
-            className={viewport === "mobile" ? "rk-active" : ""}
+          <div className="rk-segmented" role="group" aria-label="Screen size">
+            <button
+              type="button"
+              onClick={() => setViewport("mobile")}
+              aria-pressed={viewport === "mobile"}
+              className={viewport === "mobile" ? "rk-active" : ""}
+            >
+              <SmartphoneIcon size={13} />
+              Phone
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewport("tablet")}
+              aria-pressed={viewport === "tablet"}
+              className={viewport === "tablet" ? "rk-active" : ""}
+            >
+              <TabletIcon size={13} />
+              Tablet
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewport("desktop")}
+              aria-pressed={viewport === "desktop"}
+              className={viewport === "desktop" ? "rk-active" : ""}
+            >
+              <MonitorIcon size={13} />
+              Desktop
+            </button>
+          </div>
+
+          <select
+            value={platform}
+            onChange={(e) => setPlatform(e.target.value)}
+            className="rk-select"
+            aria-label="Platform"
           >
-            <SmartphoneIcon size={13} />
-            Phone
-          </button>
-          <button
-            type="button"
-            onClick={() => setViewport("tablet")}
-            aria-pressed={viewport === "tablet"}
-            className={viewport === "tablet" ? "rk-active" : ""}
+            <option value="">Any platform</option>
+            <option value="web">Web</option>
+            <option value="ios">iOS</option>
+            <option value="android">Android</option>
+          </select>
+
+          <select
+            value={days}
+            onChange={(e) => setDays(Number(e.target.value))}
+            className="rk-select"
+            aria-label="Period"
           >
-            <TabletIcon size={13} />
-            Tablet
-          </button>
-          <button
-            type="button"
-            onClick={() => setViewport("desktop")}
-            aria-pressed={viewport === "desktop"}
-            className={viewport === "desktop" ? "rk-active" : ""}
-          >
-            <MonitorIcon size={13} />
-            Desktop
-          </button>
+            <option value={1}>Last 24 hours</option>
+            <option value={7}>Last 7 days</option>
+            <option value={14}>Last 14 days</option>
+            <option value={30}>Last 30 days</option>
+          </select>
+
+          <label className="rk-check">
+            Heat strength
+            <input
+              type="range"
+              min={0.15}
+              max={1}
+              step={0.05}
+              value={opacity}
+              onChange={(e) => setOpacity(Number(e.target.value))}
+              style={{ width: 84 }}
+            />
+          </label>
         </div>
 
-        <select
-          value={platform}
-          onChange={(e) => setPlatform(e.target.value)}
-          className="rk-select"
-          aria-label="Platform"
-        >
-          <option value="">Any platform</option>
-          <option value="web">Web</option>
-          <option value="ios">iOS</option>
-          <option value="android">Android</option>
-        </select>
-
-        <select
-          value={days}
-          onChange={(e) => setDays(Number(e.target.value))}
-          className="rk-select"
-          aria-label="Period"
-        >
-          <option value={1}>Last 24 hours</option>
-          <option value={7}>Last 7 days</option>
-          <option value={14}>Last 14 days</option>
-          <option value={30}>Last 30 days</option>
-        </select>
-
-        <label className="rk-check">
-          Heat strength
-          <input
-            type="range"
-            min={0.15}
-            max={1}
-            step={0.05}
-            value={opacity}
-            onChange={(e) => setOpacity(Number(e.target.value))}
-            style={{ width: 84 }}
-          />
-        </label>
-
-        <div className="rk-toolbar-right">
+        <div className="rk-toolbar-stats">
           {data ? (
-            <span className="rk-toolbar-stats">
+            <>
               <span>
                 {data.totalSessions} {data.totalSessions === 1 ? "session" : "sessions"}
               </span>
@@ -440,13 +455,17 @@ export function HeatmapDashboard(props: HeatmapDashboardProps) {
               <span className={data.totalDeadClicks > 0 ? "rk-dead" : ""}>
                 {data.totalDeadClicks} dead
               </span>
-            </span>
+            </>
           ) : null}
-          <button type="button" className="rk-btn" onClick={() => void loadHeatmap()}>
-            <RefreshIcon size={13} />
-            Refresh
-          </button>
         </div>
+        <button
+          type="button"
+          className="rk-btn rk-toolbar-refresh"
+          onClick={() => void loadHeatmap()}
+        >
+          <RefreshIcon size={13} />
+          Refresh
+        </button>
       </div>
 
       {error ? (

@@ -1,14 +1,16 @@
 # replay-kit
 
-Session replays and heatmaps in your own Postgres. No third-party script or analytics cluster. Ask your AI editor why users drop off.
+Session replays and heatmaps in your own Postgres. No third-party script. Ask your AI editor why users drop off.
 
 ![A recorded visit replays: the visitor types a promo code and clicks Apply five times. The rage click shows on the timeline, then on the heatmap, then in the MCP server's answer.](./assets/hero.gif)
 
-- **First-party web capture (`replay-kit/web`)**: records clicks, rage clicks, dead clicks, scroll depth, section dwell, and funnel milestones on every visit, then lazily loads `rrweb` and `fflate` for sampled DOM replays without adding replay bytes to the initial bundle.
-- **Postgres-backed storage (`replay-kit/server`)**: generates three prefixed PostgreSQL tables (`session_replay`, `session_replay_chunk`, `heatmap_event`) with gzipped `BYTEA` chunks, optional private Cloudflare R2/S3 offload, 30-day TTL purging, and Next.js App Router or Express handlers.
-- **Dashboards for your internal admin (`replay-kit/ui`)**: `<ReplayDashboard />` lists sessions, plays the recording, and lays every click, rage click, dead click and funnel step on a timeline you can jump around. `<HeatmapDashboard />` draws the same events over the live page. Light and dark themes, one optional accent colour, no fonts or scripts fetched.
-- **Stateless MCP server (`replay-kit/mcp`)**: exposes four read-only Streamable HTTP tools (`funnel_overview`, `heatmap_summary`, `list_replays`, `inspect_replay`) over static API key auth so Claude Code, Cursor, or Codex can inspect drop-offs directly.
-- **React Native client (`replay-kit/native`)**: pure TypeScript screen tracking, normalized tap heatmaps, rage-tap detection, and an offline AsyncStorage queue with zero native module linking.
+What you install:
+
+- `replay-kit/web` records clicks, rage clicks, dead clicks, scroll depth and funnel steps on every visit, plus a DOM replay for the share of visits you choose. The replay code loads only for those visits.
+- `replay-kit/server` keeps it all in three tables in your own Postgres. Replay chunks can go to a private R2 or S3 bucket instead, and everything is purged after 30 days.
+- `replay-kit/ui` gives you two dashboards to mount in your internal admin: one replays a visit beside a timeline of everything the visitor did, the other draws those events over the live page.
+- `replay-kit/mcp` is a read-only MCP endpoint with four tools (`funnel_overview`, `heatmap_summary`, `list_replays`, `inspect_replay`), so Claude Code, Cursor or Codex can ask what happened.
+- `replay-kit/native` does the same for React Native screens and taps, with an offline queue and no native code.
 
 ## Five-minute quickstart (Next.js App Router)
 
@@ -175,17 +177,12 @@ This is the real response of `inspect_replay` for that session, from `createNext
 
 ```json
 {
-  "narrative": "desktop visitor from GB landed on /plans.html (en), spent 14s, scrolled to 84%, made 9 click/tap(s) (1 rage, 1 dead), reached stage \"paywall\" and exited on /plans.html?utm_source=newsletter&utm_campaign=winter-packs.",
+  "narrative": "desktop visitor from GB landed on /plans.html (en), spent 14s, scrolled to 82%, made 9 click/tap(s) (1 rage, 1 dead), reached stage \"paywall\" and exited on /plans.html?utm_source=newsletter&utm_campaign=winter-packs.",
   "timeline": [
-    {
-      "at": "00:00",
-      "kind": "navigation",
-      "detail": "/plans.html?utm_source=newsletter&utm_campaign=winter-packs"
-    },
     {
       "at": "00:03",
       "kind": "click",
-      "detail": "hero choose plan"
+      "detail": "hero-choose-plan"
     },
     {
       "at": "00:03",
@@ -195,30 +192,30 @@ This is the real response of `inspect_replay` for that session, from `createNext
     {
       "at": "00:05",
       "kind": "dead_click",
-      "detail": "gpx v2 badge"
+      "detail": "gpx-v2-badge"
+    },
+    {
+      "at": "00:07",
+      "kind": "milestone",
+      "detail": "plan-chosen"
     },
     {
       "at": "00:10",
       "kind": "click",
-      "detail": "apply promo"
+      "detail": "apply-promo"
     },
     {
       "at": "00:11",
       "kind": "rage_click",
-      "detail": "apply promo"
+      "detail": "apply-promo"
     },
     {
       "at": "00:11",
       "kind": "click",
-      "detail": "apply promo"
-    },
-    {
-      "at": "00:11",
-      "kind": "click",
-      "detail": "apply promo"
+      "detail": "apply-promo"
     }
   ],
-  "replayUrl": "https://cairntopo.example/internal/replays?session=1bca3b94ab56448ba60496a2602fa129"
+  "replayUrl": "https://cairntopo.example/internal/replays?session=91f22472eb1d4228a7bd80278f8af507"
 }
 ```
 

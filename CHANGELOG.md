@@ -22,6 +22,7 @@ All notable changes to `replay-kit` are documented in this file.
 - **Clock alignment**: The recorder writes one `rk-clock` custom event so the dashboard can line the timeline up with the recording.
 - **Player**: Blocked areas (`data-replay-block`, `.rr-block`) are shaded and labelled "Hidden from the recording". The replayed pointer is an arrow with a ring on each click and a red ring during a rage click. The timeline has a "Recording" lane showing which part of the visit has video.
 - **Heatmap**: Opens on the viewer's own screen size. Rage and dead clicks get a solid pin. The five most clicked elements are numbered on the page and in the table. Clicks on elements that are not in the previewed state of the page are counted but no longer drawn at stale coordinates.
+- **MCP (`replay-kit/mcp`)**: Answers name elements by the id you gave them (`apply-promo`, not "apply promo"), so an AI editor can search the codebase for it. Times and durations are whole seconds elapsed, the same rule the dashboards use.
 - **Capture (`replay-kit/web`)**: A click on a `<label>` is counted once. Browsers fire a second click on the label's control, which used to double the count.
 
 ### Build, Tests, and Packaging

@@ -12,23 +12,27 @@ fs.rmSync(frames, { recursive: true, force: true }); fs.mkdirSync(frames, { recu
 const W = 1280, H = 832, FF = process.env.FFMPEG_PATH || "ffmpeg";
 
 const answer = await inspectSeedVisit(0);
-const rage = answer.timeline.filter((t) => t.kind === "rage_click" || t.kind === "dead_click");
+const rows = answer.timeline.filter((t) => ["click", "rage_click", "dead_click", "milestone"].includes(t.kind));
+// The first click, every problem and funnel step, and the clicks around the rage click.
+const rageAt = rows.findIndex((t) => t.kind === "rage_click");
+const shown = rows.filter((t, i) => i === 0 || t.kind !== "click" || (rageAt >= 0 && Math.abs(i - rageAt) <= 2));
 const esc = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;");
 const font = fs.readFileSync(path.join(REPO, "demo/fonts/archivo-latin-variable.woff2")).toString("base64");
 const card = `<!doctype html><html><head><meta charset="utf-8"><style>
 @font-face { font-family: "Archivo"; src: url(data:font/woff2;base64,${font}) format("woff2"); font-weight: 100 900; font-stretch: 62% 125%; }
 * { box-sizing: border-box; margin: 0; }
-body { width: ${W}px; height: ${H}px; background: #fff; color: #14181C; font-family: "Archivo", sans-serif; border: 1px solid #C8CED4; padding: 84px 96px; -webkit-font-smoothing: antialiased; }
-h1 { font-size: 54px; line-height: 1.05; font-weight: 750; font-stretch: 76%; max-width: 20ch; }
-p { margin-top: 18px; font-size: 24px; color: #4A535C; }
-pre { margin-top: 40px; padding-top: 28px; border-top: 1px solid #14181C; font: 22px/1.5 ui-monospace, Menlo, monospace; white-space: pre-wrap; }
-.k { color: #77818B; } .r { color: #C8281E; } .d { color: #A8590A; }
+body { width: ${W}px; height: ${H}px; background: #fff; color: #14181C; font-family: "Archivo", sans-serif; border: 1px solid #C8CED4; padding: 64px 88px; -webkit-font-smoothing: antialiased; }
+h1 { font-size: 58px; line-height: 1.04; font-weight: 750; font-stretch: 76%; }
+.call { margin-top: 26px; padding-bottom: 20px; border-bottom: 1px solid #14181C; font: 23px/1.4 ui-monospace, Menlo, monospace; color: #4A535C; }
+.say { margin-top: 24px; font-size: 27px; line-height: 1.42; max-width: 44em; }
+table { margin-top: 26px; border-collapse: collapse; font: 23px/1.3 ui-monospace, Menlo, monospace; }
+td { padding: 7px 34px 7px 0; border-bottom: 1px solid #D9DDE1; }
+.k { color: #77818B; } .r { color: #C8281E; font-weight: 600; } .d { color: #A8590A; font-weight: 600; }
 </style></head><body>
 <h1>Your AI editor can read the same visit.</h1>
-<p>The built-in MCP server answered <code>inspect_replay</code> with:</p>
-<pre>${esc(answer.narrative)}
-
-${rage.map((t) => `<span class="k">${esc(t.at)}</span>  <span class="${t.kind === "rage_click" ? "r" : "d"}">${esc(t.kind)}</span>  ${esc(t.detail)}`).join("\n")}</pre>
+<p class="call">MCP tools/call inspect_replay returned:</p>
+<p class="say">${esc(answer.narrative)}</p>
+<table>${shown.map((t) => `<tr><td class="k">${esc(t.at)}</td><td class="${t.kind === "rage_click" ? "r" : t.kind === "dead_click" ? "d" : ""}">${esc(t.kind)}</td><td>${esc(t.detail)}</td></tr>`).join("")}</table>
 </body></html>`;
 
 const { server, origin } = await serve();
@@ -41,10 +45,15 @@ try {
   await page.getByRole("button", { name: "Pause" }).waitFor({ timeout: 15000 });
   await page.getByRole("button", { name: "Pause" }).click();
   await page.getByRole("button", { name: "1×" }).click();
-  // Start just before the visitor reaches the promo box.
+  // Open about a second before the first click on "Apply code": the masked code is already typed.
   const track = page.locator(".rk-tape-track");
   const box = await track.boundingBox();
-  await page.mouse.click(box.x + box.width * 0.56, box.y + box.height * 0.5);
+  const rageBox = await page.locator(".rk-tick-rage").first().boundingBox();
+  const lead = (2100 / (await page.locator(".rk-timecode").evaluate((el) => {
+    const [m, sec] = el.textContent.split("/")[1].trim().split(":").map(Number);
+    return (m * 60 + sec) * 1000;
+  }))) * box.width;
+  await page.mouse.click(rageBox.x - lead, box.y + box.height * 0.5);
   await page.mouse.move(W - 40, H - 20); await sleep(500);
 
   const cdp = await ctx.newCDPSession(page);
@@ -69,7 +78,7 @@ try {
   await sleep(2200);
   // What the MCP server says about that visit (its real answer).
   await page.setContent(card); await page.evaluate(() => document.fonts.ready);
-  await sleep(3400);
+  await sleep(1600);
   await cdp.send("Page.stopScreencast");
   await sleep(200);
   await ctx.close();
@@ -78,12 +87,12 @@ try {
 }
 let list = "";
 for (let i = 0; i < shots.length; i++) {
-  const d = i + 1 < shots.length ? Math.max(0.01, shots[i + 1].t - shots[i].t) : 3.2;
+  const d = i + 1 < shots.length ? Math.max(0.01, shots[i + 1].t - shots[i].t) : 2.2;
   list += `file '${shots[i].file}'\nduration ${d.toFixed(3)}\n`;
 }
 list += `file '${shots[shots.length - 1].file}'\n`;
 fs.writeFileSync(path.join(out, "frames.txt"), list);
-console.log("frames", shots.length, "seconds", (shots[shots.length - 1].t - shots[0].t + 3.2).toFixed(1));
+console.log("frames", shots.length, "seconds", (shots[shots.length - 1].t - shots[0].t + 2.2).toFixed(1));
 execFileSync(FF, ["-v", "error", "-y", "-f", "concat", "-safe", "0", "-i", path.join(out, "frames.txt"),
   "-vf", "fps=24,scale=2560:-2:flags=lanczos", "-pix_fmt", "yuv420p", "-crf", "21", "-movflags", "+faststart", path.join(out, "hero.mp4")]);
 execFileSync(FF, ["-v", "error", "-y", "-i", path.join(out, "hero.mp4"),

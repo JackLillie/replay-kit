@@ -111,9 +111,9 @@ export const REPLAY_KIT_UI_CSS = `
 }
 .rk-check { display: inline-flex; align-items: center; gap: 6px; color: var(--rk-ink-2); cursor: pointer; user-select: none; }
 .rk-check input { accent-color: var(--rk-accent); margin: 0; }
-.rk-toolbar-right { margin-left: auto; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 4px; color: var(--rk-ink-2); }
-.rk-toolbar-right .rk-btn { margin-left: 8px; }
-.rk-toolbar-stats { display: inline-flex; flex-wrap: wrap; gap: 4px 14px; }
+.rk-toolbar-stats { margin-left: auto; display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; color: var(--rk-ink-2); }
+.rk-toolbar-stats .rk-select-quiet { margin-left: -10px; }
+.rk-toolbar-refresh { margin-left: 6px; }
 .rk-error {
   background: var(--rk-error-bg); border-bottom: 1px solid var(--rk-rule);
   padding: 8px 16px; color: var(--rk-rage);
@@ -145,8 +145,8 @@ export const REPLAY_KIT_UI_CSS = `
 .rk-deck { grid-area: deck; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 
 .rk-srow-head, .rk-srow {
-  display: grid; grid-template-columns: 70px minmax(0, 1fr) 38px 50px 80px;
-  column-gap: 10px; padding: 0 12px;
+  display: grid; grid-template-columns: 70px minmax(0, 1fr) 38px 48px 80px;
+  column-gap: 12px; padding: 0 12px;
 }
 .rk-srow-head {
   position: sticky; top: 0; z-index: 1; background: var(--rk-paper); align-items: center;
@@ -163,6 +163,7 @@ export const REPLAY_KIT_UI_CSS = `
 .rk-srow-two { min-width: 0; display: flex; flex-direction: column; }
 .rk-srow-sub { font-size: 12px; color: var(--rk-ink-3); }
 .rk-srow-sub.rk-rage { color: var(--rk-rage); }
+.rk-srow-country { padding-left: 20px; }
 .rk-stage-cell { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
 .rk-meter { display: flex; gap: 2px; }
 .rk-meter i { display: block; width: 9px; height: 4px; background: var(--rk-rule-strong); }
@@ -205,6 +206,7 @@ export const REPLAY_KIT_UI_CSS = `
 .rk-tape-ruler { position: relative; height: 26px; font-size: 11px; color: var(--rk-ink-3); }
 .rk-tape-ruler span { position: absolute; top: 0; transform: translateX(-50%); white-space: nowrap; }
 .rk-tape-ruler span:first-child { transform: none; }
+.rk-tape-ruler span.rk-tape-end { left: auto; right: 0; transform: none; }
 .rk-tape-lane { position: relative; height: 20px; border-top: 1px solid var(--rk-rule); }
 .rk-tape-lane:last-of-type { border-bottom: 1px solid var(--rk-rule); }
 .rk-tape-span { position: absolute; top: 8px; height: 4px; background: var(--rk-ink-3); pointer-events: none; }
@@ -277,11 +279,13 @@ export const REPLAY_KIT_UI_CSS = `
   .rk-player-frame { border-radius: 0; border-left: 0; border-right: 0; }
   .rk-heat-stage { padding: 12px; max-height: 70vh; border-bottom: 1px solid var(--rk-rule-strong); }
   .rk-filters-toggle { display: inline-flex; }
+  .rk-toolbar-refresh { margin-left: auto; }
   .rk-filters { display: none; order: 3; width: 100%; flex-wrap: wrap; align-items: center; gap: 8px; }
   .rk-filters-open .rk-filters { display: flex; }
-  .rk-toolbar-stats { width: 100%; order: 4; }
+  .rk-toolbar-stats { order: 4; width: 100%; margin-left: 0; }
+  .rk-toolbar-stats .rk-select-quiet { margin-left: -10px; }
   .rk-tape-grid { grid-template-columns: 96px minmax(0, 1fr); }
-  .rk-srow-head, .rk-srow { grid-template-columns: 74px minmax(0, 1fr) 38px 50px 78px; column-gap: 8px; }
+  .rk-srow-head, .rk-srow { grid-template-columns: 74px minmax(0, 1fr) 38px 48px 78px; column-gap: 10px; }
 }
 
 /* rrweb replayer presentation */
