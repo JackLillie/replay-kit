@@ -182,7 +182,7 @@ export const REPLAY_KIT_UI_CSS = `
 .rk-player-frame { border-radius: 4px; overflow: hidden; border: 1px solid var(--rk-rule-strong); background: #fff; flex-shrink: 0; }
 
 .rk-transport {
-  border-top: 1px solid var(--rk-rule); padding: 10px 14px;
+  border-top: 1px solid var(--rk-rule); padding: 7px 14px;
   display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; flex-shrink: 0;
 }
 .rk-transport-left { display: flex; align-items: center; gap: 14px; }
@@ -198,24 +198,24 @@ export const REPLAY_KIT_UI_CSS = `
 .rk-segmented button:hover { color: var(--rk-ink); background: var(--rk-hover); }
 .rk-segmented button.rk-active { background: var(--rk-ink); color: var(--rk-paper); }
 
-.rk-tape { border-top: 1px solid var(--rk-rule); padding: 6px 14px 10px; flex-shrink: 0; user-select: none; }
+.rk-tape { border-top: 1px solid var(--rk-rule); padding: 5px 14px 8px; flex-shrink: 0; user-select: none; }
 .rk-tape-grid { display: grid; grid-template-columns: 118px minmax(0, 1fr); column-gap: 10px; }
-.rk-tape-labels { display: flex; flex-direction: column; padding-top: 26px; }
-.rk-tape-label { height: 20px; display: flex; align-items: center; font-size: 12px; color: var(--rk-ink-2); white-space: nowrap; }
+.rk-tape-labels { display: flex; flex-direction: column; padding-top: 22px; }
+.rk-tape-label { height: 18px; display: flex; align-items: center; font-size: 12px; color: var(--rk-ink-2); white-space: nowrap; }
 .rk-tape-track { position: relative; cursor: pointer; min-width: 0; margin-right: 12px; }
-.rk-tape-ruler { position: relative; height: 26px; font-size: 11px; color: var(--rk-ink-3); }
+.rk-tape-ruler { position: relative; height: 22px; font-size: 11px; color: var(--rk-ink-3); }
 .rk-tape-ruler span { position: absolute; top: 0; transform: translateX(-50%); white-space: nowrap; }
 .rk-tape-ruler span:first-child { transform: none; }
 .rk-tape-ruler span.rk-tape-end { left: auto; right: 0; transform: none; }
-.rk-tape-lane { position: relative; height: 20px; border-top: 1px solid var(--rk-rule); }
+.rk-tape-lane { position: relative; height: 18px; border-top: 1px solid var(--rk-rule); }
 .rk-tape-lane:last-of-type { border-bottom: 1px solid var(--rk-rule); }
-.rk-tape-span { position: absolute; top: 8px; height: 4px; background: var(--rk-ink-3); pointer-events: none; }
-.rk-tick { position: absolute; top: 4px; width: 2px; height: 12px; margin-left: -1px; background: var(--rk-ink); pointer-events: none; }
+.rk-tape-span { position: absolute; top: 7px; height: 4px; background: var(--rk-ink-3); pointer-events: none; }
+.rk-tick { position: absolute; top: 3px; width: 2px; height: 12px; margin-left: -1px; background: var(--rk-ink); pointer-events: none; }
 .rk-tick-rage { width: 3px; background: var(--rk-rage); }
 .rk-tick-dead { width: 3px; background: var(--rk-dead); }
-.rk-tick-page { top: 8px; height: 4px; width: 4px; margin-left: -2px; background: var(--rk-ink-3); }
-.rk-tick-step { top: 6px; width: 8px; height: 8px; margin-left: -4px; transform: rotate(45deg); background: var(--rk-ink); }
-.rk-playhead { position: absolute; top: 17px; bottom: 0; width: 1px; background: var(--rk-accent); pointer-events: none; }
+.rk-tick-page { top: 7px; height: 4px; width: 4px; margin-left: -2px; background: var(--rk-ink-3); }
+.rk-tick-step { top: 5px; width: 8px; height: 8px; margin-left: -4px; transform: rotate(45deg); background: var(--rk-ink); }
+.rk-playhead { position: absolute; top: 13px; bottom: 0; width: 1px; background: var(--rk-accent); pointer-events: none; }
 .rk-playhead::before {
   content: ""; position: absolute; top: 0; left: -4px; width: 9px; height: 8px; background: var(--rk-accent);
 }
@@ -241,17 +241,21 @@ export const REPLAY_KIT_UI_CSS = `
 .rk-log td:nth-child(2), .rk-log th:nth-child(2) { width: 116px; white-space: nowrap; }
 .rk-side-title { margin: 0; padding: 16px 14px 8px; font-size: 13px; font-weight: 600; }
 .rk-bar { display: block; height: 4px; background: var(--rk-rule); margin-top: 4px; }
+.rk-reach { display: flex; align-items: center; gap: 10px; }
+.rk-reach > span:first-child { flex: 0 0 68px; white-space: nowrap; }
+.rk-reach .rk-bar { flex: 1 1 auto; margin-top: 0; }
+.rk-table-tight td { padding-top: 5px; padding-bottom: 5px; }
 .rk-bar i { display: block; height: 100%; background: var(--rk-ink); }
 .rk-key { list-style: none; margin: 0; padding: 12px 14px 0; display: flex; flex-wrap: wrap; gap: 6px 16px; color: var(--rk-ink-2); }
 .rk-key li { display: inline-flex; align-items: center; gap: 6px; }
 .rk-swatch { width: 10px; height: 10px; display: inline-block; }
 .rk-swatch-line { width: 16px; height: 0; border-top: 2px dashed var(--rk-ink); display: inline-block; }
-.rk-swatch-pin { width: 12px; height: 12px; border-radius: 999px; border: 2px solid #fff; box-shadow: 0 0 0 1px var(--rk-rule-strong); display: inline-block; }
+.rk-swatch-pin { width: 12px; height: 12px; border-radius: 999px; border: 3px solid var(--rk-ink); background: transparent; display: inline-block; box-sizing: border-box; }
 .rk-rank {
   display: inline-flex; align-items: center; justify-content: center; min-width: 18px; height: 18px; padding: 0 4px;
   background: var(--rk-ink); color: var(--rk-paper); font-size: 11px; font-weight: 600; margin-right: 8px; vertical-align: 1px;
 }
-.rk-side-note { margin: 0; padding: 8px 14px 0; color: var(--rk-ink-2); }
+.rk-side-note { margin: 0; padding: 8px 14px 0; color: var(--rk-ink-2); font-size: 12px; }
 
 .rk-heat-stage { overflow: auto; background: var(--rk-desk); padding: 16px; min-width: 0; min-height: 0; }
 .rk-heat-fit { margin: 0 auto; position: relative; }

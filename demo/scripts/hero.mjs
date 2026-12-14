@@ -12,21 +12,20 @@ fs.rmSync(frames, { recursive: true, force: true }); fs.mkdirSync(frames, { recu
 const W = 1280, H = 832, FF = process.env.FFMPEG_PATH || "ffmpeg";
 
 const answer = await inspectSeedVisit(0);
-const rows = answer.timeline.filter((t) => ["click", "rage_click", "dead_click", "milestone"].includes(t.kind));
-// The first click, every problem and funnel step, and the clicks around the rage click.
-const rageAt = rows.findIndex((t) => t.kind === "rage_click");
-const shown = rows.filter((t, i) => i === 0 || t.kind !== "click" || (rageAt >= 0 && Math.abs(i - rageAt) <= 2));
+// Every click and funnel step in the answer, so the rows add up to the count in the sentence above them.
+const shown = answer.timeline.filter((t) => ["click", "rage_click", "dead_click", "milestone"].includes(t.kind));
 const esc = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;");
 const font = fs.readFileSync(path.join(REPO, "demo/fonts/archivo-latin-variable.woff2")).toString("base64");
 const card = `<!doctype html><html><head><meta charset="utf-8"><style>
 @font-face { font-family: "Archivo"; src: url(data:font/woff2;base64,${font}) format("woff2"); font-weight: 100 900; font-stretch: 62% 125%; }
 * { box-sizing: border-box; margin: 0; }
-body { width: ${W}px; height: ${H}px; background: #fff; color: #14181C; font-family: "Archivo", sans-serif; border: 1px solid #C8CED4; padding: 64px 88px; -webkit-font-smoothing: antialiased; }
-h1 { font-size: 58px; line-height: 1.04; font-weight: 750; font-stretch: 76%; }
-.call { margin-top: 26px; padding-bottom: 20px; border-bottom: 1px solid #14181C; font: 23px/1.4 ui-monospace, Menlo, monospace; color: #4A535C; }
-.say { margin-top: 24px; font-size: 27px; line-height: 1.42; max-width: 44em; }
-table { margin-top: 26px; border-collapse: collapse; font: 23px/1.3 ui-monospace, Menlo, monospace; }
-td { padding: 7px 34px 7px 0; border-bottom: 1px solid #D9DDE1; }
+body { width: ${W}px; height: ${H}px; background: #fff; color: #14181C; font-family: "Archivo", sans-serif; border: 1px solid #C8CED4; padding: 40px 88px; -webkit-font-smoothing: antialiased; }
+h1 { font-size: 50px; line-height: 1.04; font-weight: 750; font-stretch: 76%; }
+.call { margin-top: 16px; padding-bottom: 14px; border-bottom: 1px solid #14181C; font: 21px/1.4 ui-monospace, Menlo, monospace; color: #4A535C; }
+.say { margin-top: 16px; font-size: 24px; line-height: 1.4; max-width: 46em; }
+table { margin-top: 16px; width: 100%; border-collapse: collapse; font: 21px/1.3 ui-monospace, Menlo, monospace; }
+td { padding: 5px 34px 5px 0; border-bottom: 1px solid #D9DDE1; white-space: nowrap; }
+td:last-child { width: 100%; }
 .k { color: #77818B; } .r { color: #C8281E; font-weight: 600; } .d { color: #A8590A; font-weight: 600; }
 </style></head><body>
 <h1>Your AI editor can read the same visit.</h1>
@@ -45,17 +44,17 @@ try {
   await page.getByRole("button", { name: "Pause" }).waitFor({ timeout: 15000 });
   await page.getByRole("button", { name: "Pause" }).click();
   await page.getByRole("button", { name: "1×" }).click();
-  // Open about a second before the first click on "Apply code": the masked code is already typed.
+  // Open a moment before the rage click: the code is typed, the error is showing and the
+  // pointer is on "Apply code", so the first frame (the README's poster) is the story.
   const track = page.locator(".rk-tape-track");
   const box = await track.boundingBox();
   const rageBox = await page.locator(".rk-tick-rage").first().boundingBox();
-  const lead = (2100 / (await page.locator(".rk-timecode").evaluate((el) => {
+  const lead = (230 / (await page.locator(".rk-timecode").evaluate((el) => {
     const [m, sec] = el.textContent.split("/")[1].trim().split(":").map(Number);
     return (m * 60 + sec) * 1000;
   }))) * box.width;
-  await page.mouse.click(rageBox.x - lead, box.y + box.height * 0.5);
+  await page.mouse.click(rageBox.x + rageBox.width / 2 - lead, box.y + box.height * 0.5);
   await page.mouse.move(W - 40, H - 20); await sleep(500);
-
   const cdp = await ctx.newCDPSession(page);
   let n = 0;
   cdp.on("Page.screencastFrame", async (f) => {
@@ -64,10 +63,12 @@ try {
     shots.push({ file, t: f.metadata.timestamp });
     try { await cdp.send("Page.screencastFrameAck", { sessionId: f.sessionId }); } catch {}
   });
-  await cdp.send("Page.startScreencast", { format: "jpeg", quality: 92, maxWidth: W * 2, maxHeight: H * 2, everyNthFrame: 1 });
-  await sleep(400);
+  // Start playing before the camera rolls, so the button reads "Pause" from the first frame.
   await page.getByRole("button", { name: "Play" }).click();
   await page.mouse.move(W - 40, H - 20);
+  await page.getByRole("button", { name: "Pause" }).waitFor({ timeout: 5000 });
+
+  await cdp.send("Page.startScreencast", { format: "jpeg", quality: 92, maxWidth: W * 2, maxHeight: H * 2, everyNthFrame: 1 });
   await page.getByRole("button", { name: "Play" }).waitFor({ timeout: 25000 }); // playback finished
   await sleep(500);
   // The same page as a heatmap.

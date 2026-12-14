@@ -125,8 +125,12 @@ const SANDBOX_HTML = `<!doctype html>
       .ct-nav { display: flex; align-items: center; gap: 22px; font-size: 15px; }
       .ct-nav a { text-decoration: none; color: #4B4F48; }
       .ct-nav a:hover { color: #1B1D1A; text-decoration: underline; }
-      .ct-map { display: block; width: 100%; height: 250px; background: #FFFFFF; border-top: 1px solid #1B1D1A; border-bottom: 1px solid #1B1D1A; }
+      .ct-map { position: relative; display: block; width: 100%; height: 250px; background: #FFFFFF; border-top: 1px solid #1B1D1A; border-bottom: 1px solid #1B1D1A; }
       .ct-map svg { display: block; width: 100%; height: 100%; }
+      .ct-map-scale { position: absolute; left: 50%; bottom: 10px; transform: translateX(-50%); display: flex; align-items: center; gap: 7px; padding: 4px 8px; background: #FFFFFF; font-size: 11px; line-height: 1; color: #1B1D1A; white-space: nowrap; }
+      .ct-map-bar { display: inline-flex; width: 96px; height: 6px; border: 1px solid #1B1D1A; }
+      .ct-map-bar i { flex: 1; }
+      .ct-map-bar i:first-child { background: #1B1D1A; }
       .ct-main { padding-bottom: 72px; }
       .ct-hero { padding: 36px 0 44px; }
       .ct-hero h1 { margin: 0 0 12px; font-size: clamp(30px, 5vw, 44px); line-height: 1.1; font-weight: 700; letter-spacing: -0.01em; max-width: 17ch; }

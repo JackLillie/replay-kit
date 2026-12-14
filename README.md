@@ -173,49 +173,25 @@ The same page as a heatmap. Blue is clicks, red pins are rage clicks, amber pins
 
 ### What your AI editor gets
 
-This is the real response of `inspect_replay` for that session, from `createNextMcpHandler` (timeline shortened):
+This is the real response of `inspect_replay` for that session, from `createNextMcpHandler` (the timeline here keeps the clicks and funnel steps and leaves out page and section views):
 
 ```json
 {
-  "narrative": "desktop visitor from GB landed on /plans.html (en), spent 14s, scrolled to 82%, made 9 click/tap(s) (1 rage, 1 dead), reached stage \"paywall\" and exited on /plans.html?utm_source=newsletter&utm_campaign=winter-packs.",
+  "narrative": "desktop visitor from GB landed on /plans.html (en), spent 14s, scrolled to 80%, made 9 click/tap(s) (1 rage, 1 dead), reached stage \"paywall\" and exited on /plans.html?utm_source=newsletter&utm_campaign=winter-packs.",
   "timeline": [
-    {
-      "at": "00:03",
-      "kind": "click",
-      "detail": "hero-choose-plan"
-    },
-    {
-      "at": "00:03",
-      "kind": "milestone",
-      "detail": "hero-button"
-    },
-    {
-      "at": "00:05",
-      "kind": "dead_click",
-      "detail": "gpx-v2-badge"
-    },
-    {
-      "at": "00:07",
-      "kind": "milestone",
-      "detail": "plan-chosen"
-    },
-    {
-      "at": "00:10",
-      "kind": "click",
-      "detail": "apply-promo"
-    },
-    {
-      "at": "00:11",
-      "kind": "rage_click",
-      "detail": "apply-promo"
-    },
-    {
-      "at": "00:11",
-      "kind": "click",
-      "detail": "apply-promo"
-    }
+    {"at": "00:03", "kind": "click", "detail": "hero-choose-plan"},
+    {"at": "00:03", "kind": "milestone", "detail": "hero-button"},
+    {"at": "00:05", "kind": "dead_click", "detail": "gpx-v2-badge"},
+    {"at": "00:07", "kind": "click", "detail": "plan-day-hiker"},
+    {"at": "00:07", "kind": "milestone", "detail": "plan-chosen"},
+    {"at": "00:08", "kind": "click", "detail": "promo-input"},
+    {"at": "00:10", "kind": "click", "detail": "apply-promo"},
+    {"at": "00:10", "kind": "click", "detail": "apply-promo"},
+    {"at": "00:11", "kind": "rage_click", "detail": "apply-promo"},
+    {"at": "00:11", "kind": "click", "detail": "apply-promo"},
+    {"at": "00:11", "kind": "click", "detail": "apply-promo"}
   ],
-  "replayUrl": "https://cairntopo.example/internal/replays?session=91f22472eb1d4228a7bd80278f8af507"
+  "replayUrl": "https://cairntopo.example/internal/replays?session=ed320b393e3a4e37a013f09985e012f1"
 }
 ```
 

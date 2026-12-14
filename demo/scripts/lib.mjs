@@ -73,10 +73,10 @@ export async function ordinaryBrowser(ctx, page, { ua, mobile = false }) {
 export async function toRage(page) {
   await page.getByRole("button", { name: "Pause" }).waitFor({ timeout: 15000 });
   await page.getByRole("button", { name: "Pause" }).click();
-  const tick = page.locator(".rk-tick-rage").first();
-  await tick.scrollIntoViewIfNeeded();
-  const b = await tick.boundingBox();
-  await page.mouse.click(b.x + b.width / 2 + 2, b.y + 6);
+  // The log row seeks to the exact moment of the rage click.
+  const row = page.locator(".rk-log tbody tr", { hasText: "Rage click" }).first();
+  await row.scrollIntoViewIfNeeded();
+  await row.click();
   await page.mouse.move(5, 5); await sleep(700);
 }
 

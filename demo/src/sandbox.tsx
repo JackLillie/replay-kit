@@ -56,7 +56,7 @@ const PLANS: PlanItem[] = [
     tileLimit: "25 GB offline cache",
   },
   {
-    id: "rescue-club",
+    id: "trail-club",
     name: "Trail Club",
     monthlyUsd: 29,
     annualUsd: 24,
@@ -191,20 +191,16 @@ function MapSheet() {
         <text x={236} y={132} fontSize="12" fontWeight="600" fill="#1B1D1A">
           1,021 m
         </text>
-        <g transform={`translate(${MAP_W / 2 - 80} ${MAP_H - 20})`}>
-          <rect x={0} y={0} width={50} height={5} fill="#1B1D1A" />
-          <rect x={50} y={0} width={50} height={5} fill="#FFFFFF" stroke="#1B1D1A" strokeWidth="1" />
-          <text x={0} y={-4} fontSize="10" fill="#1B1D1A">
-            0
-          </text>
-          <text x={92} y={-4} fontSize="10" fill="#1B1D1A">
-            1 km
-          </text>
-          <text x={108} y={6} fontSize="10" fill="#1B1D1A">
-            1:25,000
-          </text>
-        </g>
       </svg>
+      <div className="ct-map-scale" aria-hidden="true">
+        <span>0</span>
+        <span className="ct-map-bar">
+          <i />
+          <i />
+        </span>
+        <span>1 km</span>
+        <span>1:25,000</span>
+      </div>
     </div>
   );
 }

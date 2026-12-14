@@ -13,11 +13,12 @@ const total = Math.max(s.session.durationMs, 1);
 const lane = (k) => (/^rage/.test(k) ? "rage" : /^dead/.test(k) ? "dead" : k === "milestone" ? "step"
   : ["navigation", "screen_view", "section_view"].includes(k) ? "page" : "click");
 const marks = s.markers.filter((m) => m.kind !== "scroll").map((m) => ({
-  lane: lane(m.kind), pct: Math.min(100, Math.max(0, ((new Date(m.createdAt).getTime() - start) / total) * 100)),
+  lane: lane(m.kind), key: m.targetKey, sec: (new Date(m.createdAt).getTime() - start) / 1000,
+  pct: Math.min(100, Math.max(0, ((new Date(m.createdAt).getTime() - start) / total) * 100)),
 }));
 const LANES = [["click", "Clicks"], ["rage", "Rage clicks"], ["dead", "Dead clicks"]];
 const rage = marks.find((m) => m.lane === "rage");
-const head = rage ? rage.pct : 70;
+const dead = marks.find((m) => m.lane === "dead");
 const secs = Math.floor(total / 1000);
 const fmt = (x) => `0:${String(Math.floor(x)).padStart(2, "0")}`;
 const ruler = []; for (let t = 0; t <= secs; t += 5) ruler.push(t);
@@ -26,20 +27,32 @@ const font = fs.readFileSync(path.join(REPO, "demo/fonts/archivo-latin-variable.
 const { server, origin } = await serve();
 const browser = await launch();
 try {
-  // 1. A real crop of the heatmap around the problem button.
+  // 1. A real crop of the heatmap: the checkout form, from its heading to the problem button.
   const shotCtx = await browser.newContext({ viewport: { width: 1280, height: 900 }, deviceScaleFactor: 2, userAgent: UA_DESKTOP });
   const shot = await shotCtx.newPage();
   await shot.goto(`${origin}/index.html?bare#heatmaps`); await shot.reload(); await sleep(2500);
   await shot.getByRole("button", { name: "Phone" }).click(); await sleep(2600);
   await toPromo(shot);
-  const clip = await shot.locator(".rk-heat-stage").evaluate((el) => {
+  const found = await shot.locator(".rk-heat-stage").evaluate((el, keys) => {
     const frame = el.querySelector("iframe");
+    const doc = frame.contentDocument;
     const fr = frame.getBoundingClientRect();
-    const btn = frame.contentDocument.querySelector('[data-track-id="apply-promo"]').getBoundingClientRect();
-    return { x: fr.left - 14, y: fr.top + btn.top - 122, width: fr.width + 28, height: 250 };
-  });
+    const scale = fr.width / frame.offsetWidth;
+    const btn = doc.querySelector('[data-track-id="apply-promo"]');
+    // The heading of the block the button sits in.
+    let head = null;
+    for (let n = btn.parentElement; n && !head; n = n.parentElement) head = n.querySelector("h2, h3");
+    const top = head.getBoundingClientRect().top - 16;
+    const bottom = btn.getBoundingClientRect().bottom + 18;
+    // What the two problem elements are called on the page itself.
+    const names = keys.map((k) => { try { return doc.querySelector(k)?.textContent.trim() || null; } catch { return null; } });
+    return { clip: { x: fr.left + 1, y: fr.top + top * scale, width: fr.width - 2, height: (bottom - top) * scale }, names };
+  }, [rage?.key ?? "", dead?.key ?? ""]);
+  const clip = found.clip;
   const crop = (await shot.screenshot({ clip })).toString("base64");
   await shotCtx.close();
+  const CROP_W = 400, CROP_H = Math.round((CROP_W * clip.height) / clip.width);
+  const note = (m, name) => `${name ? `“${name}”, ` : ""}${fmt(m.sec)}`;
 
   // 2. The card.
   const html = `<!doctype html><html><head><meta charset="utf-8"><style>
@@ -50,8 +63,8 @@ body { width: 1280px; height: 640px; background: #E9ECEF; color: #14181C; font-f
 h1 { font-size: 124px; line-height: 0.95; font-weight: 800; font-stretch: 70%; letter-spacing: -0.012em; }
 .line { margin-top: 14px; font-size: 42px; line-height: 1.1; font-weight: 600; letter-spacing: -0.005em; }
 .sub { margin-top: 12px; font-size: 28px; line-height: 1.22; color: #2A3138; font-weight: 450; }
-.crop { position: absolute; right: 56px; top: 44px; width: 418px; height: 250px; border: 1px solid #B9C0C7; overflow: hidden; }
-.crop img { display: block; width: 418px; height: 250px; }
+.crop { position: absolute; right: 56px; top: 40px; width: ${CROP_W + 2}px; height: ${CROP_H + 2}px; border: 1px solid #B9C0C7; overflow: hidden; background: #fff; }
+.crop img { display: block; width: ${CROP_W}px; height: ${CROP_H}px; }
 .tape { position: absolute; left: 56px; right: 56px; bottom: 40px; background: #fff; border: 1px solid #B9C0C7; padding: 12px 28px 16px 24px; }
 .grid { display: grid; grid-template-columns: 200px 1fr; }
 .labels { padding-top: 38px; }
@@ -60,13 +73,15 @@ h1 { font-size: 124px; line-height: 0.95; font-weight: 800; font-stretch: 70%; l
 .ruler { position: relative; height: 38px; font-size: 21px; color: #77818B; font-variant-numeric: tabular-nums; }
 .ruler span { position: absolute; top: 6px; transform: translateX(-50%); }
 .ruler span:first-child { transform: none; }
+.ruler span.end { left: auto; right: 0; transform: none; }
 .lane { position: relative; height: 46px; border-top: 2px solid #D9DDE1; }
 .lane:last-of-type { border-bottom: 2px solid #D9DDE1; }
 .tick { position: absolute; top: 9px; width: 6px; height: 28px; margin-left: -3px; background: #14181C; }
 .tick.rage { width: 15px; margin-left: -7px; background: #C8281E; }
 .tick.dead { width: 13px; margin-left: -6px; background: #C9770A; }
-.playhead { position: absolute; top: 8px; bottom: 0; width: 3px; margin-left: -1px; background: #14181C; }
-.flag { position: absolute; top: -2px; right: 14px; font-size: 26px; line-height: 1; font-weight: 640; color: #C8281E; white-space: nowrap; background: #fff; padding: 0 4px; }
+.note { position: absolute; top: 0; height: 46px; display: flex; align-items: center; font-size: 24px; font-weight: 560; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.note.rage { color: #C8281E; }
+.note.dead { color: #9A5208; }
 </style></head><body>
 <div class="copy">
   <h1>replay-kit</h1>
@@ -77,9 +92,10 @@ h1 { font-size: 124px; line-height: 0.95; font-weight: 800; font-stretch: 70%; l
 <div class="tape"><div class="grid">
   <div class="labels">${LANES.map(([, l]) => `<div class="label">${l}</div>`).join("")}</div>
   <div class="track">
-    <div class="ruler">${ruler.filter((t) => Math.abs((t / secs) * 100 - head) > 26 || (t / secs) * 100 > head).map((t) => `<span style="left:${(t / secs) * 100}%">${fmt(t)}</span>`).join("")}</div>
-    ${LANES.map(([k]) => `<div class="lane">${marks.filter((m) => m.lane === k).map((m) => `<i class="tick ${k}" style="left:${m.pct}%"></i>`).join("")}</div>`).join("")}
-    <div class="playhead" style="left:${head}%"><div class="flag">rage click on “Apply code”</div></div>
+    <div class="ruler">${ruler.filter((t) => (t * 1000) / total < 0.93).map((t) => `<span style="left:${((t * 1000) / total) * 100}%">${fmt(t)}</span>`).join("")}<span class="end">${fmt(total / 1000)}</span></div>
+    ${LANES.map(([k]) => `<div class="lane">${marks.filter((m) => m.lane === k).map((m) => `<i class="tick ${k}" style="left:${m.pct}%"></i>`).join("")}${
+      k === "rage" && rage ? `<span class="note rage" style="right:calc(${100 - rage.pct}% + 22px)">${note(rage, found.names[0])}</span>` : ""}${
+      k === "dead" && dead ? `<span class="note dead" style="left:calc(${dead.pct}% + 22px)">${note(dead, found.names[1])}</span>` : ""}</div>`).join("")}
   </div>
 </div></div>
 </body></html>`;

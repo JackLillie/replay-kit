@@ -560,7 +560,7 @@ export function ReplayDashboard(props: ReplayDashboardProps) {
     if (!hasRecording) return null;
     let found: string | number | null = null;
     for (const m of markerPins) {
-      if (m.offsetMs <= visitNowMs + 150) found = m.id;
+      if (m.offsetMs <= visitNowMs + 80) found = m.id;
       else break;
     }
     return found;

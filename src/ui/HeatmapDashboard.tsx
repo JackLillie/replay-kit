@@ -197,7 +197,7 @@ export function HeatmapDashboard(props: HeatmapDashboardProps) {
     // Memoize selector lookups & bounding rects per redraw to avoid 2000x DOM reflows.
     const rectCache = new Map<
       string,
-      { left: number; top: number; width: number; height: number } | null
+      { left: number; top: number; width: number; height: number; field: boolean } | null
     >();
 
     let missing = 0;
@@ -218,6 +218,7 @@ export function HeatmapDashboard(props: HeatmapDashboardProps) {
                   top: r.top + docScrollY,
                   width: r.width,
                   height: r.height,
+                  field: /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName),
                 };
               }
             }
@@ -247,9 +248,9 @@ export function HeatmapDashboard(props: HeatmapDashboardProps) {
 
     if (data.avgFoldPx > 0 && data.avgFoldPx < height) {
       drawCtx.save();
-      drawCtx.setLineDash([8, 6]);
-      drawCtx.strokeStyle = "rgba(20, 24, 28, 0.85)";
-      drawCtx.lineWidth = 2;
+      drawCtx.setLineDash([6, 6]);
+      drawCtx.strokeStyle = "rgba(20, 24, 28, 0.6)";
+      drawCtx.lineWidth = 1.5;
       drawCtx.beginPath();
       drawCtx.moveTo(0, data.avgFoldPx);
       drawCtx.lineTo(width, data.avgFoldPx);
@@ -282,12 +283,12 @@ export function HeatmapDashboard(props: HeatmapDashboardProps) {
         radius
       );
       if (pt.kind === "rage_click" || pt.kind === "rage_tap") {
-        grad.addColorStop(0, "rgba(200, 40, 30, 0.78)");
-        grad.addColorStop(0.5, "rgba(200, 40, 30, 0.34)");
+        grad.addColorStop(0, "rgba(200, 40, 30, 0.58)");
+        grad.addColorStop(0.5, "rgba(200, 40, 30, 0.28)");
         grad.addColorStop(1, "rgba(200, 40, 30, 0)");
       } else if (pt.kind === "dead_click") {
-        grad.addColorStop(0, "rgba(224, 142, 11, 0.72)");
-        grad.addColorStop(0.5, "rgba(224, 142, 11, 0.3)");
+        grad.addColorStop(0, "rgba(224, 142, 11, 0.56)");
+        grad.addColorStop(0.5, "rgba(224, 142, 11, 0.26)");
         grad.addColorStop(1, "rgba(224, 142, 11, 0)");
       } else {
         // A light core keeps clicks visible on dark buttons as well as on white.
@@ -302,14 +303,16 @@ export function HeatmapDashboard(props: HeatmapDashboardProps) {
       drawCtx.fill();
       if (weight(pt.kind) > 0) problems.push({ ...pos, rage: weight(pt.kind) === 2 });
     }
-    // Problem clicks also get a solid pin, so they never blend into the clicks under them.
+    // Problem clicks also get a ring, so they never blend into the clicks under them
+    // and the text they sit on stays readable through the middle.
     for (const p of problems) {
       drawCtx.beginPath();
-      drawCtx.arc(p.x, p.y, 6, 0, Math.PI * 2);
-      drawCtx.fillStyle = p.rage ? "#C8281E" : "#E08E0B";
-      drawCtx.fill();
-      drawCtx.lineWidth = 2;
+      drawCtx.arc(p.x, p.y, 7, 0, Math.PI * 2);
+      drawCtx.lineWidth = 5;
       drawCtx.strokeStyle = "#FFFFFF";
+      drawCtx.stroke();
+      drawCtx.lineWidth = 2.5;
+      drawCtx.strokeStyle = p.rage ? "#C8281E" : "#E08E0B";
       drawCtx.stroke();
     }
     // Number the five most clicked elements, matching the table beside the page.
@@ -320,9 +323,31 @@ export function HeatmapDashboard(props: HeatmapDashboardProps) {
       data.clickClusters.slice(0, 5).forEach((c, i) => {
         const rect = rectCache.get(c.targetKey);
         if (!rect) return;
-        // Just outside the element's top-left corner, clear of the heat on it.
-        const x = Math.max(10, rect.left - 7);
-        const y = Math.max(10, rect.top - 7);
+        const right = rect.left + rect.width;
+        const midY = rect.top + rect.height / 2;
+        let x: number;
+        let y: number;
+        if (rect.field) {
+          // A form field: inside its right end, clear of the label above and the text typed in it.
+          x = right - 15;
+          y = midY;
+        } else if (rect.width >= 260) {
+          // A wide row or full-width button: tucked inside its top-left corner.
+          x = rect.left + 12;
+          y = rect.top + 12;
+        } else if (rect.height < 30) {
+          // A small tag or link: beside it, on whichever side has room.
+          x = right + 13 <= width - 10 ? right + 13 : rect.left - 13;
+          y = midY;
+        } else {
+          // A button: just above its right end, clear of its label and the heat on it.
+          x = right - 9;
+          y = rect.top - 13;
+        }
+        x = Math.min(width - 10, Math.max(10, x));
+        y = Math.max(10, y);
+        drawCtx.fillStyle = "#FFFFFF";
+        drawCtx.fillRect(x - 10, y - 10, 20, 20);
         drawCtx.fillStyle = "#14181C";
         drawCtx.fillRect(x - 9, y - 9, 18, 18);
         drawCtx.fillStyle = "#FFFFFF";
@@ -539,11 +564,11 @@ export function HeatmapDashboard(props: HeatmapDashboardProps) {
               Clicks
             </li>
             <li>
-              <span className="rk-swatch-pin" style={{ background: "#C8281E" }} />
+              <span className="rk-swatch-pin" style={{ borderColor: "#C8281E" }} />
               Rage clicks
             </li>
             <li>
-              <span className="rk-swatch-pin" style={{ background: "#E08E0B" }} />
+              <span className="rk-swatch-pin" style={{ borderColor: "#E08E0B" }} />
               Dead clicks
             </li>
             <li>
@@ -556,38 +581,6 @@ export function HeatmapDashboard(props: HeatmapDashboardProps) {
             <div className="rk-empty">Loading the heatmap…</div>
           ) : !data ? null : (
             <>
-              <h2 className="rk-side-title">How far people scrolled</h2>
-              <table className="rk-table">
-                <thead>
-                  <tr>
-                    <th>Depth</th>
-                    <th>Sessions that got there</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {data.scrollDepthBands.map((b) => (
-                    <tr key={b.depthPct}>
-                      <td style={{ width: 64 }}>{b.depthPct}%</td>
-                      <td>
-                        {Math.round(b.reachPct)}% ({b.sessionsReached})
-                        <span className="rk-bar">
-                          <i style={{ width: `${b.reachPct}%` }} />
-                        </span>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-
-              {offPage > 0 ? (
-                <p className="rk-side-note">
-                  {offPage} {offPage === 1 ? "click was" : "clicks were"} on
-                  something that is not in this view of the page (a later step
-                  or a dialog), so {offPage === 1 ? "it is" : "they are"} counted
-                  below but not drawn.
-                </p>
-              ) : null}
-
               <h2 className="rk-side-title">Most clicked</h2>
               {data.clickClusters.length === 0 ? (
                 <div className="rk-empty">
@@ -629,6 +622,44 @@ export function HeatmapDashboard(props: HeatmapDashboardProps) {
                   </tbody>
                 </table>
               )}
+
+              {offPage > 0 ? (
+                <p className="rk-side-note">
+                  {offPage} {offPage === 1 ? "click was" : "clicks were"} on
+                  something that is not in this view of the page (a later step
+                  or a dialog), so {offPage === 1 ? "it is" : "they are"} counted
+                  above but not drawn.
+                </p>
+              ) : null}
+
+              <h2 className="rk-side-title">How far people scrolled</h2>
+              <table className="rk-table rk-table-tight">
+                <thead>
+                  <tr>
+                    <th>Depth</th>
+                    <th>Sessions that got there</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {data.scrollDepthBands
+                    .filter((b) => b.depthPct >= 25)
+                    .map((b) => (
+                      <tr key={b.depthPct}>
+                        <td style={{ width: 64 }}>{b.depthPct}%</td>
+                        <td>
+                          <span className="rk-reach">
+                            <span>
+                              {Math.round(b.reachPct)}% ({b.sessionsReached})
+                            </span>
+                            <span className="rk-bar">
+                              <i style={{ width: `${b.reachPct}%` }} />
+                            </span>
+                          </span>
+                        </td>
+                      </tr>
+                    ))}
+                </tbody>
+              </table>
 
               {data.sections.length > 0 ? (
                 <>

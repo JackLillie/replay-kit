@@ -26,8 +26,9 @@ async function click(page, selector, opts = {}) {
   await sleep(opts.after ?? 450);
   return p;
 }
-async function hammer(page, selector, times) {
-  const p = await click(page, selector, { after: 380 });
+// Each visitor hammers their own spot on the button (`rx`), as real people do.
+async function hammer(page, selector, times, rx = 0.5) {
+  const p = await click(page, selector, { after: 380, rx });
   for (let i = 0; i < times; i++) { await page.mouse.click(p.x + (i % 2), p.y + (i % 2)); await sleep(150); }
   await sleep(900);
 }
@@ -41,9 +42,9 @@ async function type(page, selector, text) {
   await sleep(300);
 }
 
-const DESKTOP = { width: 1280, height: 800 };
-const SMALL_DESKTOP = { width: 1120, height: 720 };
-const WIDE = { width: 1440, height: 900 };
+const DESKTOP = { width: 1366, height: 768 };
+const SMALL_DESKTOP = { width: 1120, height: 640 };
+const WIDE = { width: 1536, height: 864 };
 const PHONE = { width: 390, height: 844 };
 const BIG_PHONE = { width: 412, height: 915 };
 
@@ -58,7 +59,7 @@ const VISITS = [
       await click(p, `${id("gpx-v2-badge")} >> nth=1`, { after: 700 });
       await click(p, id("plan-day-hiker"), { rx: 0.3, after: 650 });
       await type(p, id("promo-input"), "SPRING25");
-      await hammer(p, id("apply-promo"), 4);
+      await hammer(p, id("apply-promo"), 4, 0.87);
       const b = await p.locator(id("email-input")).boundingBox();
       await p.mouse.move(b.x + 180, b.y + 16, { steps: 16 }); await sleep(900);
     } },
@@ -87,9 +88,9 @@ const VISITS = [
     run: async (p) => {
       await sleep(500);
       await click(p, id("hero-choose-plan"), { after: 900 });
-      await click(p, id("plan-rescue-club"), { rx: 0.4, after: 600 });
+      await click(p, id("plan-trail-club"), { rx: 0.4, after: 600 });
       await type(p, id("promo-input"), "TRAIL20");
-      await hammer(p, id("apply-promo"), 3);
+      await hammer(p, id("apply-promo"), 3, 0.7);
       await type(p, id("email-input"), "jo@example.org");
       await click(p, id("start-trial-cta"), { after: 900 });
     } },
@@ -105,7 +106,7 @@ const VISITS = [
   { name: "phone: buys the club plan", age: 540, viewport: BIG_PHONE, phone: true, query: "",
     run: async (p) => {
       await sleep(400); await wheel(p, 620);
-      await click(p, id("plan-rescue-club"), { rx: 0.4, after: 600 });
+      await click(p, id("plan-trail-club"), { rx: 0.4, after: 600 });
       await type(p, id("email-input"), "club@example.org");
       await click(p, id("start-trial-cta"), { after: 900 });
       await click(p, id("confirm-trial-paid"), { after: 800 });
@@ -114,16 +115,16 @@ const VISITS = [
     run: async (p) => {
       await sleep(400);
       await click(p, id("nav-plans"), { after: 700 });
-      await click(p, id("plan-rescue-club"), { rx: 0.35, after: 500 });
+      await click(p, id("plan-trail-club"), { rx: 0.35, after: 500 });
       await type(p, id("promo-input"), "WINTER");
-      await hammer(p, id("apply-promo"), 5);
+      await hammer(p, id("apply-promo"), 5, 0.92);
     } },
   { name: "desktop: compares plans both ways", age: 1010, viewport: WIDE, query: "?utm_source=search",
     run: async (p) => {
       await sleep(400);
       await click(p, id("hero-choose-plan"), { after: 700 });
       await click(p, id("billing-monthly"), { after: 400 });
-      await click(p, id("plan-rescue-club"), { rx: 0.3, after: 400 });
+      await click(p, id("plan-trail-club"), { rx: 0.3, after: 400 });
       await click(p, id("billing-annual"), { after: 400 });
       await click(p, id("plan-backcountry"), { rx: 0.3, after: 400 });
       await click(p, id("plan-day-hiker"), { rx: 0.3, after: 600 });
@@ -140,7 +141,7 @@ const VISITS = [
     run: async (p) => {
       await sleep(400);
       await click(p, id("hero-choose-plan"), { after: 700 });
-      await click(p, id("plan-rescue-club"), { rx: 0.3, after: 300 });
+      await click(p, id("plan-trail-club"), { rx: 0.3, after: 300 });
       await click(p, id("plan-backcountry"), { rx: 0.3, after: 500 });
       await type(p, id("email-input"), "ana@example.org");
       await click(p, id("start-trial-cta"), { after: 800 });
@@ -152,7 +153,7 @@ const VISITS = [
       await click(p, id("hero-choose-plan"), { after: 800 });
       await click(p, id("plan-day-hiker"), { rx: 0.4, after: 500 });
       await type(p, id("promo-input"), "NEWYEAR");
-      await hammer(p, id("apply-promo"), 4);
+      await hammer(p, id("apply-promo"), 4, 0.3);
     } },
   { name: "desktop: looks at coverage only", age: 4300, viewport: DESKTOP, query: "?utm_source=search",
     run: async (p) => {
