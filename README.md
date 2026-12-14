@@ -6,6 +6,8 @@ Session replays and heatmaps in your own Postgres. No third-party script. Ask yo
 
 One recorded visit to the demo shop, played back: a click on a tag that does nothing, a promo code that is refused, five clicks on Apply. Then the same page as a heatmap, and what the MCP server tells your AI editor about that visit.
 
+**[Try the demo in your browser](https://jacklillie.github.io/replay-kit/).** Use the sample shop, then watch your own visit as a replay and a heatmap. It runs entirely in the tab and sends nothing anywhere.
+
 What you install:
 
 - `replay-kit/web` records clicks, rage clicks, dead clicks, scroll depth and funnel steps on every visit, plus a DOM replay for the share of visits you choose. The replay code loads only for those visits.
@@ -219,7 +221,7 @@ Every cell below links to the vendor's published documentation or license file (
 
 ## Run the demo locally
 
-The `demo/` directory contains a static browser demo running the real `replay-kit/web` recorder and `replay-kit/ui` dashboards against an in-browser store (no backend required):
+The demo is hosted at https://jacklillie.github.io/replay-kit/. Its source is the `demo/` directory: a static page running the real `replay-kit/web` recorder and `replay-kit/ui` dashboards against an in-browser store (no backend required). To run it yourself:
 
 ```bash
 npm install
