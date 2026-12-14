@@ -1,4 +1,12 @@
-import React, { createContext, useContext, useEffect, useMemo, useState } from "react";
+import React, {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { DEFAULT_FUNNEL_STAGES } from "../core";
 import { FlameIcon, PlayCircleIcon, ShieldIcon } from "./icons";
 import { REPLAY_KIT_UI_CSS } from "./styles";
@@ -70,12 +78,33 @@ export function InternalAdminShell({
   const [storedKey, setStoredKey] = useState<string>("");
   const [keyInput, setKeyInput] = useState<string>("");
 
+  const getAuthHeadersRef = useRef(getAuthHeaders);
+  getAuthHeadersRef.current = getAuthHeaders;
+
+  const trackedPathsKey = trackedPaths.join("\0");
+  const stableTrackedPaths = useMemo(
+    () => [...trackedPaths],
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [trackedPathsKey]
+  );
+
+  const funnelStagesKey = funnelStages.join("\0");
+  const stableFunnelStages = useMemo(
+    () => [...funnelStages],
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [funnelStagesKey]
+  );
+
   useEffect(() => {
     if (currentPath !== undefined) {
       setDetectedPath(currentPath);
-    } else if (typeof window !== "undefined") {
-      setDetectedPath(window.location.pathname);
+      return;
     }
+    if (typeof window === "undefined") return;
+    const sync = () => setDetectedPath(window.location.pathname);
+    sync();
+    window.addEventListener("popstate", sync, { passive: true });
+    return () => window.removeEventListener("popstate", sync);
   }, [currentPath]);
 
   useEffect(() => {
@@ -90,29 +119,31 @@ export function InternalAdminShell({
 
   const isUnlocked = authenticated || (allowApiKeyUnlock && Boolean(storedKey));
 
+  const stableGetAuthHeaders = useCallback(async () => {
+    const fn = getAuthHeadersRef.current;
+    const extra = fn ? await fn() : {};
+    if (storedKey && !extra["x-api-key"] && !extra.Authorization) {
+      return { ...extra, "x-api-key": storedKey };
+    }
+    return extra;
+  }, [storedKey]);
+
   const contextValue = useMemo<InternalAdminContextValue>(
     () => ({
       apiBasePath: apiBasePath.replace(/\/+$/, ""),
       replaysHref,
       heatmapsHref,
-      trackedPaths,
-      funnelStages,
-      getAuthHeaders: async () => {
-        const extra = getAuthHeaders ? await getAuthHeaders() : {};
-        if (storedKey && !extra["x-api-key"] && !extra.Authorization) {
-          return { ...extra, "x-api-key": storedKey };
-        }
-        return extra;
-      },
+      trackedPaths: stableTrackedPaths,
+      funnelStages: stableFunnelStages,
+      getAuthHeaders: stableGetAuthHeaders,
     }),
     [
       apiBasePath,
-      funnelStages,
-      getAuthHeaders,
       heatmapsHref,
       replaysHref,
-      storedKey,
-      trackedPaths,
+      stableFunnelStages,
+      stableGetAuthHeaders,
+      stableTrackedPaths,
     ]
   );
 

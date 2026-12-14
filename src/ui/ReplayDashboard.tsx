@@ -64,9 +64,12 @@ export function ReplayDashboard(props: ReplayDashboardProps) {
   const [watched, setWatched] = useState<Set<string>>(() => {
     if (typeof window === "undefined") return new Set();
     try {
-      return new Set(
-        JSON.parse(window.localStorage.getItem(WATCHED_KEY) || "[]")
+      const parsed: unknown = JSON.parse(
+        window.localStorage.getItem(WATCHED_KEY) || "[]"
       );
+      return Array.isArray(parsed)
+        ? new Set(parsed.filter((v): v is string => typeof v === "string"))
+        : new Set();
     } catch {
       return new Set();
     }
@@ -81,9 +84,34 @@ export function ReplayDashboard(props: ReplayDashboardProps) {
   const [totalTimeMs, setTotalTimeMs] = useState(0);
   const [activeUrl, setActiveUrl] = useState<string>("");
 
+  const mountedRef = useRef(true);
   const stageWrapRef = useRef<HTMLDivElement | null>(null);
   const playerMountRef = useRef<HTMLDivElement | null>(null);
   const replayerRef = useRef<any>(null);
+  const listAbortRef = useRef<AbortController | null>(null);
+  const listReqIdRef = useRef(0);
+  const detailReqIdRef = useRef(0);
+
+  const playingRef = useRef(playing);
+  playingRef.current = playing;
+  const speedRef = useRef(speed);
+  speedRef.current = speed;
+  const skipInactiveRef = useRef(skipInactive);
+  skipInactiveRef.current = skipInactive;
+  const currentTimeMsRef = useRef(currentTimeMs);
+  currentTimeMsRef.current = currentTimeMs;
+  const totalTimeMsRef = useRef(totalTimeMs);
+  totalTimeMsRef.current = totalTimeMs;
+  const getAuthHeadersRef = useRef(ctx.getAuthHeaders);
+  getAuthHeadersRef.current = ctx.getAuthHeaders;
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      listAbortRef.current?.abort();
+    };
+  }, []);
 
   const stageOptions = useMemo(
     () => buildStageFilterOptions(funnelStages),
@@ -91,10 +119,17 @@ export function ReplayDashboard(props: ReplayDashboardProps) {
   );
 
   const loadList = useCallback(async () => {
+    listAbortRef.current?.abort();
+    const controller =
+      typeof AbortController !== "undefined" ? new AbortController() : null;
+    listAbortRef.current = controller;
+    const reqId = ++listReqIdRef.current;
+
     setListLoading(true);
     setError(null);
     try {
-      const headers = await ctx.getAuthHeaders();
+      const headers = await getAuthHeadersRef.current();
+      if (!mountedRef.current || reqId !== listReqIdRef.current) return;
       const qs = new URLSearchParams({
         days: String(days),
         stage: stageFilter,
@@ -110,45 +145,58 @@ export function ReplayDashboard(props: ReplayDashboardProps) {
       const res = await fetch(`${apiBasePath}/replays?${qs.toString()}`, {
         headers,
         credentials: "same-origin",
+        signal: controller?.signal,
       });
       if (!res.ok) {
         const body = await res.json().catch(() => ({}));
         throw new Error(body.error || `HTTP ${res.status}`);
       }
       const data = await res.json();
-      setSessions(data.sessions || []);
-      setTotal(data.total || 0);
-      if (!selectedId && data.sessions?.length > 0) {
-        setSelectedId(data.sessions[0].sessionId);
+      if (!mountedRef.current || reqId !== listReqIdRef.current) return;
+      const rows = Array.isArray(data.sessions) ? data.sessions : [];
+      setSessions(rows);
+      setTotal(typeof data.total === "number" ? data.total : rows.length);
+      if (rows.length > 0) {
+        setSelectedId((prev) => prev ?? rows[0].sessionId);
       }
     } catch (err) {
+      if (err instanceof Error && err.name === "AbortError") return;
+      if (!mountedRef.current || reqId !== listReqIdRef.current) return;
       setError(err instanceof Error ? err.message : "Failed to load replays");
     } finally {
-      setListLoading(false);
+      if (mountedRef.current && reqId === listReqIdRef.current) {
+        setListLoading(false);
+      }
     }
   }, [
     apiBasePath,
-    ctx,
+    ctx.getAuthHeaders,
     days,
     deviceFilter,
     hasReplayOnly,
     pathFilter,
     platformFilter,
     rageOnly,
-    selectedId,
     sort,
     stageFilter,
   ]);
 
   useEffect(() => {
     void loadList();
+    return () => {
+      listAbortRef.current?.abort();
+    };
   }, [loadList]);
 
   useEffect(() => {
     if (!selectedId) {
       setDetail(null);
+      setDetailLoading(false);
       return;
     }
+    const controller =
+      typeof AbortController !== "undefined" ? new AbortController() : null;
+    const reqId = ++detailReqIdRef.current;
     let cancelled = false;
     setDetailLoading(true);
     setPlaying(false);
@@ -156,14 +204,21 @@ export function ReplayDashboard(props: ReplayDashboardProps) {
 
     (async () => {
       try {
-        const headers = await ctx.getAuthHeaders();
+        const headers = await getAuthHeadersRef.current();
+        if (cancelled || reqId !== detailReqIdRef.current) return;
         const res = await fetch(
           `${apiBasePath}/replays/${encodeURIComponent(selectedId)}`,
-          { headers, credentials: "same-origin" }
+          {
+            headers,
+            credentials: "same-origin",
+            signal: controller?.signal,
+          }
         );
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const data = (await res.json()) as ReplayDetailResult;
-        if (cancelled) return;
+        if (cancelled || !mountedRef.current || reqId !== detailReqIdRef.current) {
+          return;
+        }
         setDetail(data);
         setActiveUrl(data.session.path);
 
@@ -181,20 +236,24 @@ export function ReplayDashboard(props: ReplayDashboardProps) {
           return next;
         });
       } catch (err) {
-        if (!cancelled) {
+        if (err instanceof Error && err.name === "AbortError") return;
+        if (!cancelled && mountedRef.current && reqId === detailReqIdRef.current) {
           setError(
             err instanceof Error ? err.message : "Failed to load replay"
           );
         }
       } finally {
-        if (!cancelled) setDetailLoading(false);
+        if (!cancelled && mountedRef.current && reqId === detailReqIdRef.current) {
+          setDetailLoading(false);
+        }
       }
     })();
 
     return () => {
       cancelled = true;
+      controller?.abort();
     };
-  }, [apiBasePath, ctx, selectedId]);
+  }, [apiBasePath, ctx.getAuthHeaders, selectedId]);
 
   useEffect(() => {
     const mount = playerMountRef.current;
@@ -202,6 +261,7 @@ export function ReplayDashboard(props: ReplayDashboardProps) {
     mount.innerHTML = "";
     if (replayerRef.current) {
       try {
+        replayerRef.current.pause?.();
         replayerRef.current.destroy?.();
       } catch {
         // ignore
@@ -215,82 +275,105 @@ export function ReplayDashboard(props: ReplayDashboardProps) {
     }
 
     let cancelled = false;
-    let rafTimer: number | undefined;
+    let tickTimer: number | undefined;
     let resizeObs: ResizeObserver | null = null;
+    let lastReportedMs = -1;
 
-    void import("rrweb").then(({ Replayer }) => {
-      if (cancelled || !playerMountRef.current) return;
-      const replayer = new Replayer(detail.events as any, {
-        root: playerMountRef.current,
-        speed,
-        skipInactive,
-        showWarning: false,
-        mouseTail: { strokeStyle: accentColor, lineWidth: 2 },
-      });
-      replayerRef.current = replayer;
+    void import("rrweb")
+      .then(({ Replayer }) => {
+        if (cancelled || !mountedRef.current || !playerMountRef.current) return;
+        const replayer = new Replayer(detail.events as any, {
+          root: playerMountRef.current,
+          speed: speedRef.current,
+          skipInactive: skipInactiveRef.current,
+          showWarning: false,
+          mouseTail: { strokeStyle: accentColor, lineWidth: 2 },
+        });
+        replayerRef.current = replayer;
 
-      const meta = replayer.getMetaData();
-      setTotalTimeMs(meta.totalTime || detail.session.durationMs || 1000);
+        const meta = replayer.getMetaData();
+        setTotalTimeMs(meta.totalTime || detail.session.durationMs || 1000);
 
-      const fitScale = () => {
-        const stage = stageWrapRef.current;
-        const wrapper = playerMountRef.current?.querySelector(
-          ".replayer-wrapper"
-        ) as HTMLElement | null;
-        if (!stage || !wrapper) return;
-        const vw = detail.session.viewportW || 1280;
-        const vh = detail.session.viewportH || 800;
-        const scale = Math.min(
-          (stage.clientWidth - 32) / vw,
-          (stage.clientHeight - 32) / vh,
-          1
-        );
-        wrapper.style.transform = `scale(${scale})`;
-        wrapper.style.transformOrigin = "top left";
-        wrapper.style.width = `${vw}px`;
-        wrapper.style.height = `${vh}px`;
-        if (playerMountRef.current) {
-          playerMountRef.current.style.width = `${Math.round(vw * scale)}px`;
-          playerMountRef.current.style.height = `${Math.round(vh * scale)}px`;
+        const fitScale = () => {
+          const stage = stageWrapRef.current;
+          const wrapper = playerMountRef.current?.querySelector(
+            ".replayer-wrapper"
+          ) as HTMLElement | null;
+          if (!stage || !wrapper) return;
+          const vw = detail.session.viewportW || 1280;
+          const vh = detail.session.viewportH || 800;
+          const availW = Math.max(80, stage.clientWidth - 32);
+          const availH = Math.max(80, stage.clientHeight - 32);
+          const scale = Math.max(0.1, Math.min(availW / vw, availH / vh, 1));
+          wrapper.style.transform = `scale(${scale})`;
+          wrapper.style.transformOrigin = "top left";
+          wrapper.style.width = `${vw}px`;
+          wrapper.style.height = `${vh}px`;
+          if (playerMountRef.current) {
+            playerMountRef.current.style.width = `${Math.round(vw * scale)}px`;
+            playerMountRef.current.style.height = `${Math.round(vh * scale)}px`;
+          }
+        };
+        fitScale();
+        if (typeof ResizeObserver !== "undefined" && stageWrapRef.current) {
+          resizeObs = new ResizeObserver(fitScale);
+          resizeObs.observe(stageWrapRef.current);
         }
-      };
-      fitScale();
-      if (typeof ResizeObserver !== "undefined" && stageWrapRef.current) {
-        resizeObs = new ResizeObserver(fitScale);
-        resizeObs.observe(stageWrapRef.current);
-      }
 
-      replayer.on("finish", () => setPlaying(false));
-      replayer.on("event-cast", (ev: any) => {
-        if (ev?.type === 4 && typeof ev?.data?.href === "string") {
-          setActiveUrl(ev.data.href);
+        replayer.on("finish", () => {
+          if (!cancelled && mountedRef.current) setPlaying(false);
+        });
+        replayer.on("event-cast", (ev: any) => {
+          if (
+            !cancelled &&
+            mountedRef.current &&
+            ev?.type === 4 &&
+            typeof ev?.data?.href === "string"
+          ) {
+            setActiveUrl(ev.data.href);
+          }
+        });
+
+        replayer.play(0);
+        setPlaying(true);
+
+        tickTimer = window.setInterval(() => {
+          if (cancelled || !replayerRef.current || !playingRef.current) return;
+          const t = replayerRef.current.getCurrentTime();
+          if (typeof t === "number" && Number.isFinite(t) && t !== lastReportedMs) {
+            lastReportedMs = t;
+            setCurrentTimeMs(t);
+          }
+        }, 200);
+      })
+      .catch((err) => {
+        if (!cancelled && mountedRef.current) {
+          setError(
+            err instanceof Error
+              ? `Player error: ${err.message}`
+              : "Failed to initialize replay player"
+          );
         }
       });
-
-      replayer.play(0);
-      setPlaying(true);
-
-      rafTimer = window.setInterval(() => {
-        if (!replayerRef.current) return;
-        setCurrentTimeMs(replayerRef.current.getCurrentTime());
-      }, 200);
-    });
 
     return () => {
       cancelled = true;
-      if (rafTimer !== undefined) window.clearInterval(rafTimer);
+      if (tickTimer !== undefined) window.clearInterval(tickTimer);
       resizeObs?.disconnect();
       if (replayerRef.current) {
         try {
+          replayerRef.current.pause?.();
           replayerRef.current.destroy?.();
         } catch {
           // ignore
         }
         replayerRef.current = null;
       }
+      if (playerMountRef.current) {
+        playerMountRef.current.innerHTML = "";
+      }
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [detail]);
+  }, [accentColor, detail]);
 
   useEffect(() => {
     replayerRef.current?.setConfig({ speed, skipInactive });
@@ -299,26 +382,25 @@ export function ReplayDashboard(props: ReplayDashboardProps) {
   const togglePlay = useCallback(() => {
     const r = replayerRef.current;
     if (!r) return;
-    if (playing) {
+    if (playingRef.current) {
       r.pause();
       setPlaying(false);
     } else {
-      r.play(currentTimeMs >= totalTimeMs - 200 ? 0 : currentTimeMs);
+      const cur = currentTimeMsRef.current;
+      const tot = totalTimeMsRef.current;
+      r.play(cur >= tot - 200 ? 0 : cur);
       setPlaying(true);
     }
-  }, [currentTimeMs, playing, totalTimeMs]);
+  }, []);
 
-  const seekTo = useCallback(
-    (ms: number) => {
-      const r = replayerRef.current;
-      const clamped = Math.max(0, Math.min(totalTimeMs, ms));
-      setCurrentTimeMs(clamped);
-      if (!r) return;
-      if (playing) r.play(clamped);
-      else r.pause(clamped);
-    },
-    [playing, totalTimeMs]
-  );
+  const seekTo = useCallback((ms: number) => {
+    const r = replayerRef.current;
+    const clamped = Math.max(0, Math.min(totalTimeMsRef.current, ms));
+    setCurrentTimeMs(clamped);
+    if (!r) return;
+    if (playingRef.current) r.play(clamped);
+    else r.pause(clamped);
+  }, []);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -334,15 +416,15 @@ export function ReplayDashboard(props: ReplayDashboardProps) {
         togglePlay();
       } else if (e.code === "ArrowRight") {
         e.preventDefault();
-        seekTo(currentTimeMs + 5000);
+        seekTo(currentTimeMsRef.current + 5000);
       } else if (e.code === "ArrowLeft") {
         e.preventDefault();
-        seekTo(currentTimeMs - 5000);
+        seekTo(currentTimeMsRef.current - 5000);
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [currentTimeMs, seekTo, togglePlay]);
+  }, [seekTo, togglePlay]);
 
   const handleDelete = async (sessionId: string) => {
     if (
@@ -350,16 +432,34 @@ export function ReplayDashboard(props: ReplayDashboardProps) {
     ) {
       return;
     }
-    const headers = await ctx.getAuthHeaders();
-    await fetch(`${apiBasePath}/replays/${encodeURIComponent(sessionId)}`, {
-      method: "DELETE",
-      headers,
-      credentials: "same-origin",
-    });
-    setSessions((prev) => prev.filter((s) => s.sessionId !== sessionId));
-    if (selectedId === sessionId) {
-      setSelectedId(null);
-      setDetail(null);
+    try {
+      const headers = await getAuthHeadersRef.current();
+      const res = await fetch(
+        `${apiBasePath}/replays/${encodeURIComponent(sessionId)}`,
+        {
+          method: "DELETE",
+          headers,
+          credentials: "same-origin",
+        }
+      );
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({}));
+        throw new Error(body.error || `Delete failed (HTTP ${res.status})`);
+      }
+      if (!mountedRef.current) return;
+      setSessions((prev) => prev.filter((s) => s.sessionId !== sessionId));
+      setTotal((prev) => Math.max(0, prev - 1));
+      setSelectedId((prev) => {
+        if (prev === sessionId) {
+          setDetail(null);
+          return null;
+        }
+        return prev;
+      });
+    } catch (err) {
+      if (mountedRef.current) {
+        setError(err instanceof Error ? err.message : "Failed to delete replay");
+      }
     }
   };
 
@@ -687,6 +787,7 @@ export function ReplayDashboard(props: ReplayDashboardProps) {
               className="rk-scrubber"
               onClick={(e) => {
                 const rect = e.currentTarget.getBoundingClientRect();
+                if (rect.width <= 0 || totalTimeMs <= 0) return;
                 const ratio = Math.max(
                   0,
                   Math.min(1, (e.clientX - rect.left) / rect.width)
@@ -778,7 +879,7 @@ export function ReplayDashboard(props: ReplayDashboardProps) {
                   <span className="rk-kv-v">{detail.session.path}</span>
                   <span className="rk-kv-k">Last path:</span>
                   <span className="rk-kv-v">
-                    {detail.session.lastPath || "—"}
+                    {detail.session.lastPath || "-"}
                   </span>
                   <span className="rk-kv-k">Stage:</span>
                   <span className="rk-kv-v">{detail.session.furthestStage}</span>
@@ -793,7 +894,7 @@ export function ReplayDashboard(props: ReplayDashboardProps) {
                   <span className="rk-kv-k">Locale / Geo:</span>
                   <span className="rk-kv-v">
                     {detail.session.locale || "en"} /{" "}
-                    {detail.session.country || "—"}
+                    {detail.session.country || "-"}
                   </span>
                   <span className="rk-kv-k">Scroll:</span>
                   <span className="rk-kv-v">{detail.session.maxScrollPct}%</span>
@@ -801,7 +902,7 @@ export function ReplayDashboard(props: ReplayDashboardProps) {
                   <span className="rk-kv-v">
                     {detail.session.utmCampaign ||
                       detail.session.utmSource ||
-                      "—"}
+                      "-"}
                   </span>
                   <span className="rk-kv-k">In-App:</span>
                   <span className="rk-kv-v">
@@ -866,7 +967,7 @@ export function ReplayDashboard(props: ReplayDashboardProps) {
                               color: "#94A3B8",
                             }}
                           >
-                            {m.targetKey || m.sectionKey || "—"}
+                            {m.targetKey || m.sectionKey || "-"}
                           </div>
                         </button>
                       </li>

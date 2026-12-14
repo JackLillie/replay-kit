@@ -1,4 +1,5 @@
 export function formatDuration(ms: number): string {
+  if (typeof ms !== "number" || !Number.isFinite(ms)) return "0:00";
   const s = Math.max(0, Math.round(ms / 1000));
   const m = Math.floor(s / 60);
   const rem = s % 60;
@@ -6,10 +7,9 @@ export function formatDuration(ms: number): string {
 }
 
 export function formatRelativeAge(iso: string, nowMs = Date.now()): string {
-  const diffSec = Math.max(
-    0,
-    Math.floor((nowMs - new Date(iso).getTime()) / 1000)
-  );
+  const ts = new Date(iso).getTime();
+  if (!Number.isFinite(ts) || !Number.isFinite(nowMs)) return "-";
+  const diffSec = Math.max(0, Math.floor((nowMs - ts) / 1000));
   if (diffSec < 60) return `${diffSec}s ago`;
   if (diffSec < 3600) return `${Math.floor(diffSec / 60)}m ago`;
   if (diffSec < 86400) return `${Math.floor(diffSec / 3600)}h ago`;

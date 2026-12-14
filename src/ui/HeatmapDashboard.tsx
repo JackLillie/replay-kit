@@ -14,6 +14,8 @@ import {
 } from "./icons";
 import { useReplayAdminContext } from "./InternalAdminShell";
 
+const DEFAULT_TRACKED_PATHS = ["/"] as const;
+
 export interface HeatmapDashboardProps {
   apiBasePath?: string;
   trackedPaths?: readonly string[];
@@ -29,7 +31,7 @@ export function HeatmapDashboard(props: HeatmapDashboardProps) {
       ? props.trackedPaths
       : ctx.trackedPaths.length > 0
         ? ctx.trackedPaths
-        : ["/"];
+        : DEFAULT_TRACKED_PATHS;
 
   const [path, setPath] = useState<string>(() => {
     const requested =
@@ -49,15 +51,57 @@ export function HeatmapDashboard(props: HeatmapDashboardProps) {
   const [error, setError] = useState<string | null>(null);
   const [iframeDocHeight, setIframeDocHeight] = useState(1800);
 
+  const mountedRef = useRef(true);
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
+  const reqIdRef = useRef(0);
+  const loadTimerRef = useRef<number | undefined>(undefined);
+  const iframeDocHeightRef = useRef(iframeDocHeight);
+  iframeDocHeightRef.current = iframeDocHeight;
+  const getAuthHeadersRef = useRef(ctx.getAuthHeaders);
+  getAuthHeadersRef.current = ctx.getAuthHeaders;
+
   const preset = HEATMAP_VIEWPORT_PRESETS[viewport];
 
+  // Clean up timers, in-flight requests, and canvas GPU backing buffer on unmount.
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      abortRef.current?.abort();
+      if (loadTimerRef.current !== undefined) {
+        window.clearTimeout(loadTimerRef.current);
+        loadTimerRef.current = undefined;
+      }
+      if (canvasRef.current) {
+        canvasRef.current.width = 0;
+        canvasRef.current.height = 0;
+      }
+    };
+  }, []);
+
+  // Reset iframe height baseline when switching path or viewport preset.
+  useEffect(() => {
+    setIframeDocHeight(preset.height);
+    if (loadTimerRef.current !== undefined) {
+      window.clearTimeout(loadTimerRef.current);
+      loadTimerRef.current = undefined;
+    }
+  }, [path, preset.height, viewport]);
+
   const loadHeatmap = useCallback(async () => {
+    abortRef.current?.abort();
+    const controller =
+      typeof AbortController !== "undefined" ? new AbortController() : null;
+    abortRef.current = controller;
+    const reqId = ++reqIdRef.current;
+
     setLoading(true);
     setError(null);
     try {
-      const headers = await ctx.getAuthHeaders();
+      const headers = await getAuthHeadersRef.current();
+      if (!mountedRef.current || reqId !== reqIdRef.current) return;
       const qs = new URLSearchParams({
         path,
         viewportBucket: viewport,
@@ -67,30 +111,55 @@ export function HeatmapDashboard(props: HeatmapDashboardProps) {
       const res = await fetch(`${apiBasePath}/heatmaps?${qs.toString()}`, {
         headers,
         credentials: "same-origin",
+        signal: controller?.signal,
       });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      setData((await res.json()) as HeatmapSummaryResult);
+      const json = (await res.json()) as HeatmapSummaryResult;
+      if (!mountedRef.current || reqId !== reqIdRef.current) return;
+      setData(json);
     } catch (err) {
+      if (err instanceof Error && err.name === "AbortError") return;
+      if (!mountedRef.current || reqId !== reqIdRef.current) return;
       setError(err instanceof Error ? err.message : "Failed to load heatmap");
     } finally {
-      setLoading(false);
+      if (mountedRef.current && reqId === reqIdRef.current) {
+        setLoading(false);
+      }
     }
-  }, [apiBasePath, ctx, days, path, platform, viewport]);
+  }, [apiBasePath, ctx.getAuthHeaders, days, path, platform, viewport]);
 
   useEffect(() => {
     void loadHeatmap();
+    return () => {
+      abortRef.current?.abort();
+    };
   }, [loadHeatmap]);
 
   const drawHeatmapCanvas = useCallback(() => {
     const canvas = canvasRef.current;
     if (!canvas || !data) return;
     const width = preset.width;
-    const doc = iframeRef.current?.contentDocument;
+
+    // Cross-origin previewOrigin throws SecurityError when accessing contentDocument.
+    let doc: Document | null = null;
+    let docScrollHeight = 0;
+    let docScrollY = 0;
+    try {
+      doc = iframeRef.current?.contentDocument ?? null;
+      docScrollHeight = doc?.documentElement?.scrollHeight || 0;
+      docScrollY = doc?.defaultView?.scrollY || 0;
+    } catch {
+      doc = null;
+    }
+
     const height = Math.max(
       preset.height,
-      doc?.documentElement?.scrollHeight || iframeDocHeight
+      docScrollHeight || iframeDocHeightRef.current
     );
-    if (height !== iframeDocHeight) setIframeDocHeight(height);
+    if (height !== iframeDocHeightRef.current) {
+      iframeDocHeightRef.current = height;
+      setIframeDocHeight(height);
+    }
 
     canvas.width = width;
     canvas.height = height;
@@ -98,26 +167,44 @@ export function HeatmapDashboard(props: HeatmapDashboardProps) {
     if (!drawCtx) return;
     drawCtx.clearRect(0, 0, width, height);
 
+    // Memoize selector lookups & bounding rects per redraw to avoid 2000x DOM reflows.
+    const rectCache = new Map<
+      string,
+      { left: number; top: number; width: number; height: number } | null
+    >();
+
     const resolvePoint = (
       pt: HeatmapSummaryResult["points"][number]
     ): { x: number; y: number } | null => {
       if (doc && pt.targetKey && pt.targetKey !== "page") {
-        try {
-          const el = doc.querySelector(pt.targetKey);
-          if (el) {
-            const rect = el.getBoundingClientRect();
-            const scrollY = doc.defaultView?.scrollY || 0;
-            const rx = pt.relX ?? 0.5;
-            const ry = pt.relY ?? 0.5;
-            if (rect.width > 0 && rect.height > 0) {
-              return {
-                x: rect.left + rect.width * rx,
-                y: rect.top + scrollY + rect.height * ry,
-              };
+        let cached = rectCache.get(pt.targetKey);
+        if (cached === undefined) {
+          cached = null;
+          try {
+            const el = doc.querySelector(pt.targetKey);
+            if (el) {
+              const r = el.getBoundingClientRect();
+              if (r.width > 0 && r.height > 0) {
+                cached = {
+                  left: r.left,
+                  top: r.top + docScrollY,
+                  width: r.width,
+                  height: r.height,
+                };
+              }
             }
+          } catch {
+            // Fall back to page coordinates
           }
-        } catch {
-          // Fall back to page coordinates
+          rectCache.set(pt.targetKey, cached);
+        }
+        if (cached) {
+          const rx = pt.relX ?? 0.5;
+          const ry = pt.relY ?? 0.5;
+          return {
+            x: cached.left + cached.width * rx,
+            y: cached.top + cached.height * ry,
+          };
         }
       }
       if (pt.pageXRatio !== null && pt.pageY !== null) {
@@ -173,7 +260,10 @@ export function HeatmapDashboard(props: HeatmapDashboardProps) {
       drawCtx.fillText(`Avg fold (${data.avgFoldPx}px)`, 14, data.avgFoldPx - 9);
       drawCtx.restore();
     }
-  }, [data, iframeDocHeight, preset.height, preset.width, viewport]);
+  }, [data, preset.height, preset.width, viewport]);
+
+  const drawHeatmapCanvasRef = useRef(drawHeatmapCanvas);
+  drawHeatmapCanvasRef.current = drawHeatmapCanvas;
 
   useEffect(() => {
     drawHeatmapCanvas();
@@ -263,12 +353,19 @@ export function HeatmapDashboard(props: HeatmapDashboardProps) {
 
         <div className="rk-toolbar-right">
           {data ? (
-            <span style={{ color: "#94A3B8" }}>
-              {data.totalSessions} sessions · {data.totalClicks} clicks ·{" "}
+            <span
+              style={{
+                color: "#94A3B8",
+                display: "inline-flex",
+                alignItems: "center",
+                gap: 10,
+              }}
+            >
+              <span>{data.totalSessions} sessions</span>
+              <span>{data.totalClicks} clicks</span>
               <span style={{ color: "#F87171" }}>
                 {data.totalRageClicks} rage
-              </span>{" "}
-              ·{" "}
+              </span>
               <span style={{ color: "#FCD34D" }}>
                 {data.totalDeadClicks} dead
               </span>
@@ -300,7 +397,13 @@ export function HeatmapDashboard(props: HeatmapDashboardProps) {
                 src={previewSrc}
                 title={`Heatmap preview ${path}`}
                 onLoad={() => {
-                  window.setTimeout(drawHeatmapCanvas, 450);
+                  if (loadTimerRef.current !== undefined) {
+                    window.clearTimeout(loadTimerRef.current);
+                  }
+                  loadTimerRef.current = window.setTimeout(() => {
+                    loadTimerRef.current = undefined;
+                    if (mountedRef.current) drawHeatmapCanvasRef.current();
+                  }, 450);
                 }}
                 style={{
                   width: preset.width,
@@ -447,8 +550,15 @@ export function HeatmapDashboard(props: HeatmapDashboardProps) {
                           <span style={{ color: "#E2E8F0", fontWeight: 500 }}>
                             {s.sectionKey}
                           </span>
-                          <span style={{ color: "#94A3B8" }}>
-                            {s.reachPct}% · {(s.avgDwellMs / 1000).toFixed(1)}s
+                          <span
+                            style={{
+                              color: "#94A3B8",
+                              display: "inline-flex",
+                              gap: 8,
+                            }}
+                          >
+                            <span>{s.reachPct}%</span>
+                            <span>{(s.avgDwellMs / 1000).toFixed(1)}s</span>
                           </span>
                         </div>
                       </li>
