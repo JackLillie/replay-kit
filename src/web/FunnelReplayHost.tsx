@@ -369,7 +369,15 @@ export function FunnelReplayHost(props: FunnelReplayHostProps) {
       }
       emittedCountRef.current += 1;
       metricsDirty = true;
-      pendingEventsRef.current.push(item);
+      const startedAtMs = stateRef.current?.startedAtMs;
+      const tMs =
+        typeof startedAtMs === "number"
+          ? Math.min(
+              SESSION_REPLAY_LIMITS.maxSessionDurationMs,
+              Math.max(0, Date.now() - startedAtMs)
+            )
+          : undefined;
+      pendingEventsRef.current.push(tMs === undefined ? item : { ...item, tMs });
       if (pendingEventsRef.current.length >= 25) {
         flushHeatmap(false);
       }
@@ -683,6 +691,7 @@ export function FunnelReplayHost(props: FunnelReplayHostProps) {
           utm: s.utm,
           initialSeq: s.seq,
           initialSentBytes: s.sentBytes,
+          sessionStartedAtMs: s.startedAtMs,
           blockClass,
           blockSelector,
           maskAllInputs,

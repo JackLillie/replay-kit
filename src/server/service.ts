@@ -317,7 +317,7 @@ export class ReplayService {
           $13, $14, $15, $16, $17,
           $18, $19, $20, $21, $22,
           $23, $24, $25, $26,
-          $27, $28, $29, $29, $30
+          $27, $28, $31, $29, $30
         )
         ON CONFLICT (session_id) DO UPDATE SET
           duration_ms = GREATEST(${this.tables.qualifiedReplay}.duration_ms, EXCLUDED.duration_ms),
@@ -368,6 +368,9 @@ export class ReplayService {
           datePrefix,
           now,
           expiresAt,
+          // The batch says how long the session had been running when it was sent,
+          // so the first batch dates the real start even if it arrives minutes in.
+          new Date(now.getTime() - batch.durationMs),
         ]
       );
 
@@ -417,7 +420,12 @@ export class ReplayService {
           ev.pageY ?? null,
           ev.scrollPct ?? null,
           ev.dwellMs ?? null,
-          now,
+          typeof ev.tMs === "number"
+            ? new Date(
+                now.getTime() -
+                  Math.max(0, batch.durationMs - Math.min(ev.tMs, batch.durationMs))
+              )
+            : now,
           expiresAt
         );
       }

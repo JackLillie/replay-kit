@@ -438,7 +438,15 @@ export class NativeReplayClient {
     }
     this.emittedCount += 1;
     this.dirty = true;
-    this.pendingEvents.push(item);
+    const startedAtMs = this.session?.startedAtMs;
+    const tMs =
+      typeof startedAtMs === "number"
+        ? Math.min(
+            SESSION_REPLAY_LIMITS.maxSessionDurationMs,
+            Math.max(0, Date.now() - startedAtMs)
+          )
+        : undefined;
+    this.pendingEvents.push(tMs === undefined ? item : { ...item, tMs });
     if (this.pendingEvents.length >= 25) {
       this.safeFlush(false);
     }

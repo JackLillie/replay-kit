@@ -56,6 +56,18 @@ export const heatmapEventItemSchema = z.object({
     .max(SESSION_REPLAY_LIMITS.maxSessionDurationMs)
     .nullable()
     .optional(),
+  /**
+   * When the event happened, in ms since the session started on the client.
+   * Events are sent in batches, so without this every event in a batch would
+   * share the batch's arrival time.
+   */
+  tMs: z
+    .number()
+    .int()
+    .min(0)
+    .max(SESSION_REPLAY_LIMITS.maxSessionDurationMs)
+    .nullable()
+    .optional(),
 });
 
 export type HeatmapEventItemInput = z.infer<typeof heatmapEventItemSchema>;

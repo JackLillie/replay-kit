@@ -82,7 +82,8 @@ function createMockDb() {
               total_bytes: 0,
               storage_backend: params[26],
               r2_date_prefix: params[27],
-              started_at: nowIso,
+              started_at:
+                params[30] instanceof Date ? params[30].toISOString() : nowIso,
               last_seen_at: nowIso,
               expires_at: new Date(Date.now() + 86400000).toISOString(),
             };
@@ -122,7 +123,10 @@ function createMockDb() {
             page_y: params[i + 14],
             scroll_pct: params[i + 15],
             dwell_ms: params[i + 16],
-            created_at: new Date().toISOString(),
+            created_at:
+              params[i + 17] instanceof Date
+                ? params[i + 17].toISOString()
+                : new Date().toISOString(),
           });
         }
         return { rows: [], rowCount: params.length / 19 };
@@ -684,4 +688,46 @@ test("micro-benchmark: single-pass funnel overview & heatmap aggregation on 10,0
   assert.equal(heatmap.totalSessions, 10_000);
   assert.ok(overviewMs < 150, `10k funnel overview took ${overviewMs.toFixed(1)}ms`);
   assert.ok(heatmapMs < 100, `10k heatmap summary took ${heatmapMs.toFixed(1)}ms`);
+});
+
+test("events keep their own time in the session, not the batch arrival time", async () => {
+  const db = createMockDb();
+  const service = createReplayService({
+    db,
+    tablePrefix: "demo_",
+    siteOrigin: "https://example.com",
+    allowedOrigins: ["https://example.com"],
+    trackedPaths: ["/"],
+  });
+  await service.ingestHeatmapBatch(
+    {
+      sessionId: "sess_event_times_1",
+      path: "/",
+      platform: "web",
+      buildId: "web",
+      deviceType: "desktop",
+      viewportW: 1280,
+      viewportH: 800,
+      durationMs: 10_000,
+      maxScrollPct: 40,
+      clickCount: 2,
+      rageClickCount: 0,
+      deadClickCount: 0,
+      ctaClicked: false,
+      furthestStage: "entry",
+      events: [
+        { kind: "click", targetKey: "#first", tMs: 2_000 },
+        { kind: "click", targetKey: "#second", tMs: 9_000 },
+        { kind: "click", targetKey: "#legacy" },
+      ],
+    },
+    { country: "GB", inAppBrowser: null }
+  );
+  const started = new Date(db.sessions.get("sess_event_times_1").started_at).getTime();
+  const at = (key) =>
+    new Date(db.events.find((e) => e.target_key === key).created_at).getTime();
+  assert.equal(at("#first") - started, 2_000);
+  assert.equal(at("#second") - started, 9_000);
+  // A client that sends no time falls back to the arrival time, as before.
+  assert.equal(at("#legacy") - started, 10_000);
 });

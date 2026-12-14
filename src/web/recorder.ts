@@ -39,6 +39,11 @@ export interface StartReplayRecorderOptions {
   maskAllInputs?: boolean;
   maskTextSelector?: string;
   sanitizeEventUrl?: (href: string) => string;
+  /**
+   * When the visit started (epoch ms). Lets the dashboard line the recording up
+   * with click and funnel events, which are timed from the start of the visit.
+   */
+  sessionStartedAtMs?: number;
   getMetrics: () => VisitMetricsSnapshot;
   onProgress?: (progress: { seq: number; sentBytes: number }) => void;
 }
@@ -288,6 +293,20 @@ export async function startReplayRecorder(
       input: "last",
     },
   });
+
+  if (typeof options.sessionStartedAtMs === "number") {
+    try {
+      // One custom event that says where this recording sits on the visit's clock.
+      (record as unknown as {
+        addCustomEvent?: (tag: string, payload: unknown) => void;
+      }).addCustomEvent?.("rk-clock", {
+        tMs: Math.max(0, Date.now() - options.sessionStartedAtMs),
+      });
+    } catch {
+      // The recording still plays; only the event alignment falls back.
+    }
+  }
+
 
   flushTimer = globalThis.setInterval(() => {
     if (stopped) return;
