@@ -1,15 +1,18 @@
 name: Deploy Demo to GitHub Pages
 
+# Runs by hand for now. GitHub Pages is not turned on for this repository, so a deploy on
+# every push would only fail. To publish the demo: Settings, Pages, Source "GitHub Actions",
+# run this workflow once, then restore the push trigger below.
 on:
-  push:
-    branches: ["main"]
-    paths:
-      - "demo/**"
-      - "src/**"
-      - "scripts/build.mjs"
-      - "package.json"
-      - ".github/workflows/pages.yml"
   workflow_dispatch:
+  # push:
+  #   branches: ["main"]
+  #   paths:
+  #     - "demo/**"
+  #     - "src/**"
+  #     - "scripts/build.mjs"
+  #     - "package.json"
+  #     - ".github/workflows/pages.yml"
 
 permissions:
   contents: read
