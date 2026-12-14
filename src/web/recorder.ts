@@ -5,7 +5,10 @@ import {
   type ViewportBucket,
 } from "../core";
 import { maskReplayInputValue } from "./selector";
-import { sendReplayChunk } from "./transport";
+import { isTransportCircuitOpen, sendReplayChunk } from "./transport";
+
+const MAX_BUFFERED_EVENTS = 2_500;
+const MAX_BUFFERED_RAW_BYTES = SESSION_REPLAY_LIMITS.maxChunkDecompressedBytes;
 
 export interface VisitMetricsSnapshot {
   durationMs: number;
@@ -46,6 +49,34 @@ export interface ReplayRecorderHandle {
   takeFullSnapshot: () => void;
 }
 
+function estimateEventBytes(event: unknown): number {
+  if (!event || typeof event !== "object") return 64;
+  const rec = event as { type?: number; data?: Record<string, unknown> };
+  // Full DOM snapshots (type 2) are much larger than incremental events; measure accurately.
+  if (rec.type === 2) {
+    try {
+      return JSON.stringify(event).length;
+    } catch {
+      return 32 * 1024;
+    }
+  }
+  if (rec.type === 3 && rec.data) {
+    // Mutations (source 0) can carry added DOM subtrees
+    const source = (rec.data as { source?: number }).source;
+    if (source === 0) {
+      const adds = (rec.data as { adds?: unknown[] }).adds;
+      if (Array.isArray(adds) && adds.length > 5) {
+        try {
+          return JSON.stringify(event).length;
+        } catch {
+          return adds.length * 256;
+        }
+      }
+    }
+  }
+  return 180;
+}
+
 /**
  * Dynamically imports `rrweb` and `fflate` only when invoked for a sampled,
  * consented visit so zero replay bytes ship in the initial bundle.
@@ -63,13 +94,14 @@ export async function startReplayRecorder(
   let sentBytes = Math.max(0, options.initialSentBytes ?? 0);
   let approxBytes = 0;
   let buffer: unknown[] = [];
-  let flushTimer: number | undefined;
-  let flushing = false;
+  let flushTimer: ReturnType<typeof setInterval> | undefined;
+  let inFlightCount = 0;
 
   const maskAllInputs = options.maskAllInputs ?? true;
   const isTouch =
     typeof window !== "undefined" &&
-    ("ontouchstart" in window || navigator.maxTouchPoints > 0);
+    typeof navigator !== "undefined" &&
+    ("ontouchstart" in window || (navigator.maxTouchPoints ?? 0) > 0);
 
   function buildMeta(chunkSeq: number) {
     const m = options.getMetrics();
@@ -100,9 +132,81 @@ export async function startReplayRecorder(
     };
   }
 
+  function compressAndDispatch(batch: unknown[], isFinal: boolean): void {
+    if (batch.length === 0) return;
+    if (
+      seq >= SESSION_REPLAY_LIMITS.maxChunksPerSession ||
+      sentBytes >= SESSION_REPLAY_LIMITS.maxSessionCompressedBytes
+    ) {
+      stop(false);
+      return;
+    }
+
+    let rawBytes: Uint8Array;
+    try {
+      rawBytes = strToU8(JSON.stringify(batch));
+    } catch {
+      return;
+    }
+
+    // If raw JSON exceeds server decompression limit, split in half before compressing.
+    if (rawBytes.byteLength > SESSION_REPLAY_LIMITS.maxChunkDecompressedBytes) {
+      if (batch.length <= 1) return;
+      const mid = batch.length >>> 1;
+      compressAndDispatch(batch.slice(0, mid), isFinal);
+      compressAndDispatch(batch.slice(mid), isFinal);
+      return;
+    }
+
+    let compressed: Uint8Array;
+    try {
+      compressed = gzipSync(rawBytes, { level: 6 });
+    } catch {
+      return;
+    }
+
+    if (compressed.byteLength === 0) return;
+    if (compressed.byteLength > SESSION_REPLAY_LIMITS.maxChunkCompressedBytes) {
+      if (batch.length <= 1) return;
+      const mid = batch.length >>> 1;
+      compressAndDispatch(batch.slice(0, mid), isFinal);
+      compressAndDispatch(batch.slice(mid), isFinal);
+      return;
+    }
+
+    if (sentBytes + compressed.byteLength > SESSION_REPLAY_LIMITS.maxSessionCompressedBytes) {
+      stop(false);
+      return;
+    }
+
+    const chunkSeq = seq;
+    seq += 1;
+    sentBytes += compressed.byteLength;
+    try {
+      options.onProgress?.({ seq, sentBytes });
+    } catch {
+      // Never break recorder on host progress callback error
+    }
+
+    const meta = buildMeta(chunkSeq);
+    inFlightCount += 1;
+    void sendReplayChunk(options.apiBasePath, meta, compressed, isFinal)
+      .catch(() => false)
+      .finally(() => {
+        inFlightCount = Math.max(0, inFlightCount - 1);
+      });
+  }
+
   function flushNow(isFinal = false): void {
     if (buffer.length === 0) return;
-    if (flushing && !isFinal) return;
+    if (inFlightCount > 0 && !isFinal) return;
+    if (isTransportCircuitOpen(options.apiBasePath)) {
+      if (isFinal) {
+        buffer = [];
+        approxBytes = 0;
+      }
+      return;
+    }
     if (
       seq >= SESSION_REPLAY_LIMITS.maxChunksPerSession ||
       sentBytes >= SESSION_REPLAY_LIMITS.maxSessionCompressedBytes
@@ -114,34 +218,20 @@ export async function startReplayRecorder(
     const batch = buffer;
     buffer = [];
     approxBytes = 0;
-    const chunkSeq = seq;
-    seq += 1;
+    compressAndDispatch(batch, isFinal);
+  }
 
-    try {
-      const json = JSON.stringify(batch);
-      const compressed = gzipSync(strToU8(json), { level: 6 });
-      if (
-        compressed.byteLength === 0 ||
-        compressed.byteLength > SESSION_REPLAY_LIMITS.maxChunkCompressedBytes
-      ) {
-        return;
-      }
-      sentBytes += compressed.byteLength;
-      options.onProgress?.({ seq, sentBytes });
-
-      const meta = buildMeta(chunkSeq);
-      flushing = true;
-      void sendReplayChunk(
-        options.apiBasePath,
-        meta,
-        compressed,
-        isFinal
-      ).finally(() => {
-        flushing = false;
-      });
-    } catch {
-      flushing = false;
+  function trimBufferIfOverCap(): void {
+    if (
+      buffer.length <= MAX_BUFFERED_EVENTS &&
+      approxBytes <= MAX_BUFFERED_RAW_BYTES
+    ) {
+      return;
     }
+    // Retain the most recent events within strict memory cap so long offline sessions never OOM.
+    const dropCount = Math.max(1, Math.floor(buffer.length * 0.25));
+    buffer.splice(0, dropCount);
+    approxBytes = Math.min(approxBytes, Math.floor(MAX_BUFFERED_RAW_BYTES * 0.75));
   }
 
   const stopRecord = record({
@@ -151,17 +241,25 @@ export async function startReplayRecorder(
       if (options.sanitizeEventUrl && out && typeof out === "object") {
         const rec = out as { type?: number; data?: Record<string, unknown> };
         if (rec.type === 4 && rec.data && typeof rec.data.href === "string") {
-          out = {
-            ...rec,
-            data: { ...rec.data, href: options.sanitizeEventUrl(rec.data.href) },
-          };
+          try {
+            out = {
+              ...rec,
+              data: {
+                ...rec.data,
+                href: options.sanitizeEventUrl(rec.data.href),
+              },
+            };
+          } catch {
+            // Keep original event if sanitizer throws
+          }
         }
       }
       buffer.push(out);
-      approxBytes += 180;
+      approxBytes += estimateEventBytes(out);
       if (approxBytes >= SESSION_REPLAY_LIMITS.clientFlushRawBytes) {
         flushNow(false);
       }
+      trimBufferIfOverCap();
     },
     checkoutEveryNms: 60_000,
     inlineStylesheet: false,
@@ -191,21 +289,26 @@ export async function startReplayRecorder(
     },
   });
 
-  flushTimer = window.setInterval(() => {
+  flushTimer = globalThis.setInterval(() => {
     if (stopped) return;
-    const m = options.getMetrics();
-    if (m.durationMs >= SESSION_REPLAY_LIMITS.maxSessionDurationMs) {
-      stop(true);
-      return;
+    try {
+      const m = options.getMetrics();
+      if (m.durationMs >= SESSION_REPLAY_LIMITS.maxSessionDurationMs) {
+        stop(true);
+        return;
+      }
+    } catch {
+      // Ignore metrics callback errors
     }
     flushNow(false);
   }, SESSION_REPLAY_LIMITS.clientFlushIntervalMs);
+  (flushTimer as { unref?: () => void }).unref?.();
 
   function stop(flushFinal = true): void {
     if (stopped) return;
     stopped = true;
     if (flushTimer !== undefined) {
-      window.clearInterval(flushTimer);
+      globalThis.clearInterval(flushTimer);
       flushTimer = undefined;
     }
     try {
@@ -213,7 +316,12 @@ export async function startReplayRecorder(
     } catch {
       // Ignore teardown edge cases
     }
-    if (flushFinal) flushNow(true);
+    if (flushFinal) {
+      flushNow(true);
+    } else {
+      buffer = [];
+      approxBytes = 0;
+    }
   }
 
   function takeFullSnapshot(): void {

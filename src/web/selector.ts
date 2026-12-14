@@ -9,38 +9,74 @@ export const DEFAULT_CTA_PATTERN =
 const SENSITIVE_INPUT_TYPES = new Set(["password", "email", "tel", "hidden"]);
 const SENSITIVE_FIELD_PATTERN =
   /pass|pwd|email|mail|phone|tel|card|cc|cvv|cvc|iban|ssn|secret|token|key|otp|code|address|zip|postal/i;
+const SAFE_ID_PATTERN = /^[a-zA-Z_-][a-zA-Z0-9_-]*$/;
+const MAX_SIBLING_WALK = 200;
+
+function safeClosest(el: Element | null, selector: string): Element | null {
+  if (!el || !selector || typeof el.closest !== "function") return null;
+  try {
+    return el.closest(selector);
+  } catch {
+    return null;
+  }
+}
+
+function safeGetAttribute(el: Element | null, name: string): string | null {
+  if (!el || typeof el.getAttribute !== "function") return null;
+  try {
+    const val = el.getAttribute(name);
+    return typeof val === "string" ? val : null;
+  } catch {
+    return null;
+  }
+}
+
+function escapeSelectorAttrValue(raw: string): string {
+  return redactPiiText(raw)
+    .replace(/\\/g, "\\\\")
+    .replace(/"/g, '\\"')
+    .replace(/[\r\n\t\x00-\x1f\x7f]/g, " ")
+    .trim();
+}
 
 export function isInsideBlockedElement(
   el: Element | null,
   blockSelector: string
 ): boolean {
-  if (!el || !blockSelector) return false;
-  try {
-    return Boolean(el.closest(blockSelector));
-  } catch {
-    return false;
-  }
+  return Boolean(safeClosest(el, blockSelector));
 }
 
 export function isSensitiveInputElement(el: HTMLElement | null): boolean {
   if (!el) return false;
-  if (el.closest("[data-replay-mask], [data-sentry-mask], .rr-mask")) {
+  try {
+    if (safeClosest(el, "[data-replay-mask], [data-sentry-mask], .rr-mask")) {
+      return true;
+    }
+    if (
+      typeof HTMLInputElement !== "undefined" &&
+      el instanceof HTMLInputElement
+    ) {
+      if (
+        typeof el.type === "string" &&
+        SENSITIVE_INPUT_TYPES.has(el.type.toLowerCase())
+      ) {
+        return true;
+      }
+      if (el.dataset?.rrIsPassword === "true") return true;
+    }
+    const meta = [
+      safeGetAttribute(el, "name"),
+      safeGetAttribute(el, "id"),
+      safeGetAttribute(el, "autocomplete"),
+      safeGetAttribute(el, "placeholder"),
+      safeGetAttribute(el, "aria-label"),
+    ]
+      .filter(Boolean)
+      .join(" ");
+    return SENSITIVE_FIELD_PATTERN.test(meta);
+  } catch {
     return true;
   }
-  if (typeof HTMLInputElement !== "undefined" && el instanceof HTMLInputElement) {
-    if (SENSITIVE_INPUT_TYPES.has(el.type.toLowerCase())) return true;
-    if (el.dataset.rrIsPassword === "true") return true;
-  }
-  const meta = [
-    el.getAttribute("name"),
-    el.getAttribute("id"),
-    el.getAttribute("autocomplete"),
-    el.getAttribute("placeholder"),
-    el.getAttribute("aria-label"),
-  ]
-    .filter(Boolean)
-    .join(" ");
-  return SENSITIVE_FIELD_PATTERN.test(meta);
 }
 
 export function maskReplayInputValue(
@@ -57,68 +93,113 @@ export function maskReplayInputValue(
 
 export function findSectionKey(el: Element | null): string | null {
   if (!el) return null;
-  const sec = el.closest("[data-section]");
-  if (sec) {
-    const val = sec.getAttribute("data-section")?.trim();
-    if (val) return val.slice(0, 80);
+  try {
+    const sec = safeClosest(el, "[data-section]");
+    if (sec) {
+      const val = safeGetAttribute(sec, "data-section")?.trim();
+      if (val) return redactPiiText(val).slice(0, 80);
+    }
+    const semantic = safeClosest(
+      el,
+      "header, nav, main, footer, section[id], dialog, [role='dialog']"
+    );
+    if (semantic) {
+      const id = safeGetAttribute(semantic, "id")?.trim();
+      if (id) return redactPiiText(id).slice(0, 80);
+      if (typeof semantic.tagName === "string" && semantic.tagName) {
+        return semantic.tagName.toLowerCase();
+      }
+    }
+    return null;
+  } catch {
+    return null;
   }
-  const semantic = el.closest(
-    "header, nav, main, footer, section[id], dialog, [role='dialog']"
-  );
-  if (semantic) {
-    const id = semantic.getAttribute("id")?.trim();
-    if (id) return id.slice(0, 80);
-    return semantic.tagName.toLowerCase();
-  }
-  return null;
 }
 
 export function buildElementTargetKey(el: Element | null): string {
   if (!el) return "page";
-  const tracked = el.closest("[data-track-id]");
-  if (tracked) {
-    const tid = tracked.getAttribute("data-track-id")?.trim();
-    if (tid) return `[data-track-id="${tid.slice(0, 80)}"]`;
+  try {
+    const tracked = safeClosest(el, "[data-track-id]");
+    if (tracked) {
+      const tid = safeGetAttribute(tracked, "data-track-id")?.trim();
+      if (tid) {
+        const safeTid = escapeSelectorAttrValue(tid).slice(0, 80);
+        if (safeTid) return `[data-track-id="${safeTid}"]`;
+      }
+    }
+    const interactive = safeClosest(el, INTERACTIVE_SELECTOR) ?? el;
+    const parts: string[] = [];
+    const docBody = typeof document !== "undefined" ? document.body : null;
+    const docRoot =
+      typeof document !== "undefined" ? document.documentElement : null;
+    let cur: Element | null = interactive;
+    for (
+      let depth = 0;
+      cur && depth < 3 && cur !== docBody && cur !== docRoot;
+      depth++
+    ) {
+      const rawTag = typeof cur.tagName === "string" ? cur.tagName : "";
+      if (!rawTag) break;
+      const tag = rawTag.toLowerCase();
+      const id = safeGetAttribute(cur, "id")?.trim();
+      const sec = safeGetAttribute(cur, "data-section")?.trim();
+      if (sec) {
+        const safeSec = escapeSelectorAttrValue(sec).slice(0, 60);
+        if (safeSec) {
+          parts.unshift(`[data-section="${safeSec}"]`);
+          break;
+        }
+      }
+      if (id && SAFE_ID_PATTERN.test(id)) {
+        const safeId = redactPiiText(id).slice(0, 50);
+        if (SAFE_ID_PATTERN.test(safeId)) {
+          parts.unshift(`${tag}#${safeId}`);
+          break;
+        }
+      }
+      let nth = 1;
+      let walked = 0;
+      let sib = cur.previousElementSibling ?? null;
+      while (sib && walked < MAX_SIBLING_WALK) {
+        walked += 1;
+        if (sib.tagName === cur.tagName) nth += 1;
+        sib = sib.previousElementSibling ?? null;
+      }
+      parts.unshift(
+        walked >= MAX_SIBLING_WALK ? tag : `${tag}:nth-of-type(${nth})`
+      );
+      cur = cur.parentElement ?? null;
+    }
+    return parts.join(" > ").slice(0, 220) || "page";
+  } catch {
+    return "page";
   }
-  const interactive = el.closest(INTERACTIVE_SELECTOR) ?? el;
-  const parts: string[] = [];
-  let cur: Element | null = interactive;
-  for (
-    let depth = 0;
-    cur && depth < 3 && cur !== document.body && cur !== document.documentElement;
-    depth++
-  ) {
-    const tag = cur.tagName.toLowerCase();
-    const id = cur.getAttribute("id")?.trim();
-    const sec = cur.getAttribute("data-section")?.trim();
-    if (sec) {
-      parts.unshift(`[data-section="${sec.slice(0, 60)}"]`);
-      break;
-    }
-    if (id && !/^\d|:/.test(id)) {
-      parts.unshift(`${tag}#${id.slice(0, 50)}`);
-      break;
-    }
-    let nth = 1;
-    let sib = cur.previousElementSibling;
-    while (sib) {
-      if (sib.tagName === cur.tagName) nth += 1;
-      sib = sib.previousElementSibling;
-    }
-    parts.unshift(`${tag}:nth-of-type(${nth})`);
-    cur = cur.parentElement;
-  }
-  return parts.join(" > ").slice(0, 220) || "page";
 }
 
 export function isInteractiveTarget(el: Element | null): boolean {
   if (!el) return false;
-  if (el.closest(INTERACTIVE_SELECTOR)) return true;
-  if (typeof HTMLElement !== "undefined" && el instanceof HTMLElement) {
-    const style = window.getComputedStyle(el);
-    if (style.cursor === "pointer") return true;
+  try {
+    if (safeClosest(el, INTERACTIVE_SELECTOR)) return true;
+    if (
+      typeof (el as { hasAttribute?: unknown }).hasAttribute === "function" &&
+      el.hasAttribute("onclick")
+    ) {
+      return true;
+    }
+    if (typeof HTMLElement !== "undefined" && el instanceof HTMLElement) {
+      if (typeof el.onclick === "function" || el.isContentEditable) return true;
+      if (
+        typeof window !== "undefined" &&
+        typeof window.getComputedStyle === "function"
+      ) {
+        const style = window.getComputedStyle(el);
+        if (style?.cursor === "pointer") return true;
+      }
+    }
+    return false;
+  } catch {
+    return false;
   }
-  return false;
 }
 
 export function extractCtaLabel(
@@ -126,39 +207,95 @@ export function extractCtaLabel(
   ctaPattern: RegExp = DEFAULT_CTA_PATTERN
 ): string | null {
   if (!el) return null;
-  const btn = el.closest('a[href], button, [role="button"]');
-  if (!btn) return null;
-  const raw =
-    btn.getAttribute("data-track-id") ||
-    btn.getAttribute("aria-label") ||
-    (btn.textContent || "").replace(/\s+/g, " ").trim();
-  if (!raw) return null;
-  if (btn.hasAttribute("data-track-cta") || ctaPattern.test(raw)) {
-    return redactPiiText(raw).slice(0, 100);
+  try {
+    const btn = safeClosest(el, 'a[href], button, [role="button"]');
+    if (!btn) return null;
+    const raw =
+      safeGetAttribute(btn, "data-track-id") ||
+      safeGetAttribute(btn, "aria-label") ||
+      (typeof btn.textContent === "string"
+        ? btn.textContent.replace(/\s+/g, " ").trim()
+        : "");
+    if (!raw) return null;
+    const hasCtaAttr =
+      typeof btn.hasAttribute === "function" &&
+      btn.hasAttribute("data-track-cta");
+    if (ctaPattern.global || ctaPattern.sticky) {
+      ctaPattern.lastIndex = 0;
+    }
+    if (hasCtaAttr || ctaPattern.test(raw)) {
+      return redactPiiText(raw).slice(0, 100);
+    }
+    return null;
+  } catch {
+    return null;
   }
-  return null;
 }
 
-export function computeClickCoords(event: MouseEvent, target: Element | null) {
-  const docEl = document.documentElement;
-  const pageW = Math.max(window.innerWidth, docEl.scrollWidth, 1);
-  const pageXRatio = Math.max(
-    0,
-    Math.min(1, (event.clientX + window.scrollX) / pageW)
-  );
-  const pageY = Math.max(0, Math.round(event.clientY + window.scrollY));
+export function computeClickCoords(
+  event: MouseEvent,
+  target: Element | null,
+  cachedPageWidth?: number
+) {
+  try {
+    const innerW =
+      typeof window !== "undefined" && Number.isFinite(window.innerWidth)
+        ? window.innerWidth
+        : 1;
+    const scrollW =
+      cachedPageWidth && Number.isFinite(cachedPageWidth) && cachedPageWidth > 0
+        ? cachedPageWidth
+        : typeof document !== "undefined" && document.documentElement
+          ? document.documentElement.scrollWidth || innerW
+          : innerW;
+    const pageW = Math.max(innerW, scrollW, 1);
 
-  const anchor =
-    target?.closest("[data-track-id], a[href], button, [role='button']") ??
-    target;
-  let relX: number | null = null;
-  let relY: number | null = null;
-  if (anchor) {
-    const rect = anchor.getBoundingClientRect();
-    if (rect.width > 0 && rect.height > 0) {
-      relX = Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width));
-      relY = Math.max(0, Math.min(1, (event.clientY - rect.top) / rect.height));
+    const rawPageX =
+      typeof event.pageX === "number" && Number.isFinite(event.pageX)
+        ? event.pageX
+        : (Number.isFinite(event.clientX) ? event.clientX : 0) +
+          (typeof window !== "undefined" && Number.isFinite(window.scrollX)
+            ? window.scrollX
+            : 0);
+    const rawPageY =
+      typeof event.pageY === "number" && Number.isFinite(event.pageY)
+        ? event.pageY
+        : (Number.isFinite(event.clientY) ? event.clientY : 0) +
+          (typeof window !== "undefined" && Number.isFinite(window.scrollY)
+            ? window.scrollY
+            : 0);
+
+    const pageXRatio = Math.max(0, Math.min(1, rawPageX / pageW));
+    const pageY = Math.max(0, Math.min(100_000, Math.round(rawPageY)));
+
+    const anchor =
+      safeClosest(target, "[data-track-id], a[href], button, [role='button']") ??
+      target;
+    let relX: number | null = null;
+    let relY: number | null = null;
+    if (anchor && typeof anchor.getBoundingClientRect === "function") {
+      const rect = anchor.getBoundingClientRect();
+      if (
+        rect &&
+        Number.isFinite(rect.width) &&
+        Number.isFinite(rect.height) &&
+        rect.width > 0 &&
+        rect.height > 0 &&
+        Number.isFinite(event.clientX) &&
+        Number.isFinite(event.clientY)
+      ) {
+        relX = Math.max(
+          0,
+          Math.min(1, (event.clientX - rect.left) / rect.width)
+        );
+        relY = Math.max(
+          0,
+          Math.min(1, (event.clientY - rect.top) / rect.height)
+        );
+      }
     }
+    return { relX, relY, pageXRatio, pageY };
+  } catch {
+    return { relX: null, relY: null, pageXRatio: 0.5, pageY: 0 };
   }
-  return { relX, relY, pageXRatio, pageY };
 }

@@ -25,28 +25,34 @@ const CDC_DOCUMENT_KEY_PATTERN = /^\$(?:cdc|wdc)_/;
 
 function hasAutomatedUserAgentBrands(): boolean {
   if (typeof navigator === "undefined") return false;
-  const uaData = (
-    navigator as unknown as {
-      userAgentData?: { brands?: Array<{ brand?: string }> };
-    }
-  ).userAgentData;
-  if (!uaData || !Array.isArray(uaData.brands)) return false;
-  return uaData.brands.some(
-    (entry) =>
-      typeof entry?.brand === "string" &&
-      AUTOMATION_BRAND_PATTERN.test(entry.brand)
-  );
+  try {
+    const uaData = (
+      navigator as unknown as {
+        userAgentData?: { brands?: Array<{ brand?: string }> };
+      }
+    ).userAgentData;
+    if (!uaData || !Array.isArray(uaData.brands)) return false;
+    return uaData.brands.some(
+      (entry) =>
+        typeof entry?.brand === "string" &&
+        AUTOMATION_BRAND_PATTERN.test(entry.brand)
+    );
+  } catch {
+    return false;
+  }
 }
 
 function hasAutomationGlobals(): boolean {
   if (typeof window !== "undefined") {
-    for (const key of AUTOMATION_WINDOW_KEYS) {
-      if (
-        key in window &&
-        (window as unknown as Record<string, unknown>)[key] !== undefined
-      ) {
-        return true;
+    try {
+      const winRec = window as unknown as Record<string, unknown>;
+      for (const key of AUTOMATION_WINDOW_KEYS) {
+        if (key in window && winRec[key] !== undefined) {
+          return true;
+        }
       }
+    } catch {
+      // Ignore restricted window proxies
     }
   }
   if (typeof document !== "undefined") {
@@ -65,45 +71,88 @@ export function isAutomatedSessionBrowser(): boolean {
   if (typeof window === "undefined" || typeof navigator === "undefined") {
     return true;
   }
-  if (navigator.webdriver === true) return true;
-  if (CRAWLER_UA_PATTERN.test(navigator.userAgent || "")) return true;
-  if (hasAutomatedUserAgentBrands()) return true;
-  if (hasAutomationGlobals()) return true;
+  try {
+    if (navigator.webdriver === true) return true;
+    const ua = typeof navigator.userAgent === "string" ? navigator.userAgent : "";
+    if (CRAWLER_UA_PATTERN.test(ua.slice(0, 1024))) return true;
+    if (hasAutomatedUserAgentBrands()) return true;
+    if (hasAutomationGlobals()) return true;
+  } catch {
+    return true;
+  }
   return false;
 }
 
 export function isPrivacyOptedOut(): boolean {
   if (typeof navigator === "undefined") return false;
-  const nav = navigator as unknown as { globalPrivacyControl?: boolean };
-  return nav.globalPrivacyControl === true;
+  try {
+    const nav = navigator as unknown as { globalPrivacyControl?: boolean };
+    return nav.globalPrivacyControl === true;
+  } catch {
+    return false;
+  }
 }
 
 export function isDocumentVisibleForReplay(): boolean {
   if (typeof document === "undefined") return false;
-  if ((document as unknown as { prerendering?: boolean }).prerendering === true) {
+  try {
+    if (
+      (document as unknown as { prerendering?: boolean }).prerendering === true
+    ) {
+      return false;
+    }
+    return document.visibilityState === "visible";
+  } catch {
     return false;
   }
-  return document.visibilityState === "visible";
 }
 
 export function hasDegenerateReplayViewport(): boolean {
   if (typeof window === "undefined") return true;
-  if (
-    window.innerWidth < MIN_TRACKED_VIEWPORT_PX ||
-    window.innerHeight < MIN_TRACKED_VIEWPORT_PX
-  ) {
+  try {
+    const iw = window.innerWidth;
+    const ih = window.innerHeight;
+    if (
+      typeof iw !== "number" ||
+      typeof ih !== "number" ||
+      !Number.isFinite(iw) ||
+      !Number.isFinite(ih) ||
+      iw < MIN_TRACKED_VIEWPORT_PX ||
+      ih < MIN_TRACKED_VIEWPORT_PX
+    ) {
+      return true;
+    }
+    const scr = window.screen;
+    if (
+      scr &&
+      ((typeof scr.width === "number" &&
+        Number.isFinite(scr.width) &&
+        scr.width < MIN_TRACKED_VIEWPORT_PX) ||
+        (typeof scr.height === "number" &&
+          Number.isFinite(scr.height) &&
+          scr.height < MIN_TRACKED_VIEWPORT_PX))
+    ) {
+      return true;
+    }
+    return false;
+  } catch {
     return true;
   }
-  if (
-    window.screen &&
-    (window.screen.width < MIN_TRACKED_VIEWPORT_PX ||
-      window.screen.height < MIN_TRACKED_VIEWPORT_PX)
-  ) {
-    return true;
-  }
-  return false;
 }
 
 export function hasSpatialPointerCoords(event: MouseEvent): boolean {
-  return event.detail > 0 && !(event.clientX === 0 && event.clientY === 0);
+  if (!event) return false;
+  try {
+    return (
+      typeof event.detail === "number" &&
+      event.detail > 0 &&
+      typeof event.clientX === "number" &&
+      typeof event.clientY === "number" &&
+      Number.isFinite(event.clientX) &&
+      Number.isFinite(event.clientY) &&
+      !(event.clientX === 0 && event.clientY === 0)
+    );
+  } catch {
+    return false;
+  }
 }

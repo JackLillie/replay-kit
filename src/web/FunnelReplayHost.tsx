@@ -92,15 +92,28 @@ export interface FunnelReplayHostProps {
   sanitizePath?: (urlOrPath: string) => string;
 }
 
-function computeScrollPct(): number {
-  if (typeof window === "undefined") return 0;
-  const doc = document.documentElement;
-  const maxScroll = Math.max(doc.scrollHeight - window.innerHeight, 0);
-  if (maxScroll <= 0) return 100;
-  return Math.max(
-    0,
-    Math.min(100, Math.round((window.scrollY / maxScroll) * 100))
-  );
+const SCROLL_SAMPLE_INTERVAL_MS = 200;
+
+function computeScrollPct(cachedDocHeight?: number, cachedInnerH?: number): number {
+  if (typeof window === "undefined" || typeof document === "undefined") return 0;
+  try {
+    const doc = document.documentElement;
+    if (!doc) return 0;
+    const innerH =
+      cachedInnerH && cachedInnerH > 0 ? cachedInnerH : window.innerHeight || 0;
+    const scrollH =
+      cachedDocHeight && cachedDocHeight > 0
+        ? cachedDocHeight
+        : doc.scrollHeight || 0;
+    const maxScroll = Math.max(scrollH - innerH, 0);
+    if (maxScroll <= 0) return 100;
+    return Math.max(
+      0,
+      Math.min(100, Math.round((window.scrollY / maxScroll) * 100))
+    );
+  } catch {
+    return 0;
+  }
 }
 
 /**
@@ -148,11 +161,26 @@ export function FunnelReplayHost(props: FunnelReplayHostProps) {
   const searchStr =
     rawSearch && !rawSearch.startsWith("?") ? `?${rawSearch}` : rawSearch;
 
+  const mountedRef = useRef(true);
   const recorderRef = useRef<ReplayRecorderHandle | null>(null);
   const recorderLoadingRef = useRef(false);
+  const recorderGenRef = useRef(0);
   const stateRef = useRef<FunnelSessionState | null>(null);
   const pendingEventsRef = useRef<HeatmapEventItemInput[]>([]);
   const emittedCountRef = useRef(0);
+  const emittedSessionIdRef = useRef<string | null>(null);
+
+  // Stop any running rrweb recorder cleanly when the host unmounts.
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      recorderGenRef.current += 1;
+      recorderRef.current?.stop(true);
+      recorderRef.current = null;
+      recorderLoadingRef.current = false;
+    };
+  }, []);
 
   // Track popstate when pathname is not controlled externally
   useEffect(() => {
@@ -161,7 +189,7 @@ export function FunnelReplayHost(props: FunnelReplayHostProps) {
       setLocPath(window.location.pathname);
       setLocSearch(window.location.search);
     };
-    window.addEventListener("popstate", sync);
+    window.addEventListener("popstate", sync, { passive: true });
     return () => window.removeEventListener("popstate", sync);
   }, [props.pathname]);
 
@@ -174,19 +202,39 @@ export function FunnelReplayHost(props: FunnelReplayHostProps) {
   }, [consentChangeEvent]);
 
   useEffect(() => {
-    if (!enabled || typeof window === "undefined") return;
+    if (!enabled || typeof window === "undefined") {
+      recorderGenRef.current += 1;
+      recorderRef.current?.stop(false);
+      recorderRef.current = null;
+      return;
+    }
 
-    const params = new URLSearchParams(window.location.search);
-    if (params.has(HEATMAP_PREVIEW_PARAM)) return;
+    const safeCheckConsent = (): boolean => {
+      if (!consentCheck) return true;
+      try {
+        return Boolean(consentCheck());
+      } catch {
+        return false;
+      }
+    };
+
+    try {
+      const params = new URLSearchParams(window.location.search);
+      if (params.has(HEATMAP_PREVIEW_PARAM)) return;
+    } catch {
+      // Ignore malformed location search
+    }
     if (isPrivacyOptedOut() || isAutomatedSessionBrowser()) return;
 
     // Enforce consent predicate; if withdrawn, immediately stop recorder & drop pending data
-    const consented = consentCheck ? Boolean(consentCheck()) : true;
-    if (!consented) {
+    if (!safeCheckConsent()) {
+      recorderGenRef.current += 1;
       recorderRef.current?.stop(false);
       recorderRef.current = null;
       pendingEventsRef.current = [];
       stateRef.current = null;
+      emittedCountRef.current = 0;
+      emittedSessionIdRef.current = null;
       clearFunnelSession(storageKey);
       return;
     }
@@ -194,23 +242,39 @@ export function FunnelReplayHost(props: FunnelReplayHostProps) {
     const { locale, basePath } = stripLocalePrefix(pathname, locales);
 
     if (isExcludedPath(pathname, excludedPrefixes, locales)) {
+      recorderGenRef.current += 1;
       recorderRef.current?.stop(true);
       recorderRef.current = null;
       return;
     }
 
     const fallbackStage = funnelStages[0] ?? "entry";
-    const routeStage = inferStage
-      ? inferStage(basePath, searchStr)
-      : fallbackStage;
-    const trackedPath = resolveTrackedPath(pathname);
+    let routeStage = fallbackStage;
+    if (inferStage) {
+      try {
+        routeStage = inferStage(basePath, searchStr) || fallbackStage;
+      } catch {
+        routeStage = fallbackStage;
+      }
+    }
+    let trackedPath: string | null = null;
+    try {
+      trackedPath = resolveTrackedPath(pathname);
+    } catch {
+      trackedPath = null;
+    }
     const clampedSampleRate = Number.isFinite(sampleRate)
       ? Math.max(0, Math.min(1, sampleRate))
       : 0.5;
     const origin = window.location.origin;
     const formatSafePath = (raw: string): string => {
       const cleaned = sanitizeReplayUrl(raw, allowedQueryParams, origin);
-      return sanitizePath ? sanitizePath(cleaned) : cleaned;
+      if (!sanitizePath) return cleaned;
+      try {
+        return sanitizePath(cleaned);
+      } catch {
+        return cleaned;
+      }
     };
 
     let session = readFunnelSession(storageKey);
@@ -232,7 +296,7 @@ export function FunnelReplayHost(props: FunnelReplayHostProps) {
             setVisTick((n) => n + 1);
           }
         };
-        document.addEventListener("visibilitychange", onVis);
+        document.addEventListener("visibilitychange", onVis, { passive: true });
         return () => document.removeEventListener("visibilitychange", onVis);
       }
       if (hasDegenerateReplayViewport()) return;
@@ -272,7 +336,30 @@ export function FunnelReplayHost(props: FunnelReplayHostProps) {
       writeFunnelSession(session, storageKey);
     }
 
+    if (emittedSessionIdRef.current !== session.sessionId) {
+      emittedSessionIdRef.current = session.sessionId;
+      emittedCountRef.current = 0;
+      pendingEventsRef.current = [];
+    }
+
     stateRef.current = session;
+    let metricsDirty = true;
+
+    // Cache layout metrics to eliminate forced reflows during scroll & clicks.
+    let cachedDocWidth = 0;
+    let cachedDocHeight = 0;
+    let cachedInnerH = 0;
+    const refreshLayoutMetrics = () => {
+      try {
+        const doc = document.documentElement;
+        cachedInnerH = window.innerHeight || 0;
+        cachedDocWidth = Math.max(window.innerWidth || 0, doc?.scrollWidth || 0);
+        cachedDocHeight = doc?.scrollHeight || 0;
+      } catch {
+        // Ignore restricted DOM
+      }
+    };
+    refreshLayoutMetrics();
 
     const pushEvent = (item: HeatmapEventItemInput) => {
       if (
@@ -281,6 +368,7 @@ export function FunnelReplayHost(props: FunnelReplayHostProps) {
         return;
       }
       emittedCountRef.current += 1;
+      metricsDirty = true;
       pendingEventsRef.current.push(item);
       if (pendingEventsRef.current.length >= 25) {
         flushHeatmap(false);
@@ -290,9 +378,11 @@ export function FunnelReplayHost(props: FunnelReplayHostProps) {
     const flushHeatmap = (preferBeacon: boolean) => {
       const s = stateRef.current;
       if (!s) return;
-      if (consentCheck && !consentCheck()) return;
+      if (!safeCheckConsent()) return;
       const events = pendingEventsRef.current;
+      if (events.length === 0 && !metricsDirty) return;
       pendingEventsRef.current = [];
+      metricsDirty = false;
       const durationMs = Math.min(
         SESSION_REPLAY_LIMITS.maxSessionDurationMs,
         Math.max(0, Date.now() - s.startedAtMs)
@@ -337,6 +427,7 @@ export function FunnelReplayHost(props: FunnelReplayHostProps) {
     if (terminalStages.includes(routeStage)) {
       pushEvent({ kind: "milestone", targetKey: routeStage });
       flushHeatmap(true);
+      recorderGenRef.current += 1;
       recorderRef.current?.stop(true);
       recorderRef.current = null;
       return;
@@ -346,6 +437,7 @@ export function FunnelReplayHost(props: FunnelReplayHostProps) {
       const s = stateRef.current;
       if (!s) return;
       s.furthestStage = maxFunnelStage(s.furthestStage, stage, funnelStages);
+      metricsDirty = true;
       writeFunnelSession(s, storageKey);
       pushEvent({ kind: "milestone", targetKey: name });
       if (flushImmediateStages.includes(stage)) {
@@ -353,6 +445,7 @@ export function FunnelReplayHost(props: FunnelReplayHostProps) {
         recorderRef.current?.flushNow(true);
       }
       if (terminalStages.includes(stage)) {
+        recorderGenRef.current += 1;
         recorderRef.current?.stop(true);
         recorderRef.current = null;
       }
@@ -365,7 +458,10 @@ export function FunnelReplayHost(props: FunnelReplayHostProps) {
       if (!event.isTrusted) return;
       const s = stateRef.current;
       if (!s) return;
-      const target = event.target instanceof Element ? event.target : null;
+      const target =
+        typeof Element !== "undefined" && event.target instanceof Element
+          ? event.target
+          : null;
 
       // Never inspect DOM selectors or text inside blocked privacy zones
       if (isInsideBlockedElement(target, blockSelector)) {
@@ -378,6 +474,7 @@ export function FunnelReplayHost(props: FunnelReplayHostProps) {
       const cta = extractCtaLabel(target, ctaPattern);
 
       s.clicks += 1;
+      metricsDirty = true;
       if (cta) {
         s.ctaClicked = true;
         if (!s.ctaLabel) s.ctaLabel = cta;
@@ -413,7 +510,7 @@ export function FunnelReplayHost(props: FunnelReplayHostProps) {
       }
 
       if (isOnEntryHeatmapPage && hasCoords) {
-        const coords = computeClickCoords(event, target);
+        const coords = computeClickCoords(event, target, cachedDocWidth);
         pushEvent({
           kind,
           targetKey,
@@ -430,49 +527,90 @@ export function FunnelReplayHost(props: FunnelReplayHostProps) {
     };
 
     let scrollRaf = 0;
+    let scrollThrottleTimer: number | undefined;
+    let lastScrollSampleMs = 0;
+    const sampleScroll = () => {
+      const s = stateRef.current;
+      if (!s) return;
+      lastScrollSampleMs = Date.now();
+      const pct = computeScrollPct(cachedDocHeight, cachedInnerH);
+      if (pct > s.maxScrollPct) {
+        s.maxScrollPct = pct;
+        metricsDirty = true;
+      }
+    };
     const onScroll = () => {
-      if (scrollRaf) return;
-      scrollRaf = window.requestAnimationFrame(() => {
-        scrollRaf = 0;
-        const s = stateRef.current;
-        if (!s) return;
-        const pct = computeScrollPct();
-        if (pct > s.maxScrollPct) s.maxScrollPct = pct;
+      if (scrollRaf || scrollThrottleTimer !== undefined) return;
+      const elapsed = Date.now() - lastScrollSampleMs;
+      if (elapsed >= SCROLL_SAMPLE_INTERVAL_MS) {
+        scrollRaf = window.requestAnimationFrame(() => {
+          scrollRaf = 0;
+          sampleScroll();
+        });
+      } else {
+        scrollThrottleTimer = window.setTimeout(() => {
+          scrollThrottleTimer = undefined;
+          scrollRaf = window.requestAnimationFrame(() => {
+            scrollRaf = 0;
+            sampleScroll();
+          });
+        }, SCROLL_SAMPLE_INTERVAL_MS - elapsed);
+      }
+    };
+
+    let resizeRaf = 0;
+    const onResize = () => {
+      if (resizeRaf) return;
+      resizeRaf = window.requestAnimationFrame(() => {
+        resizeRaf = 0;
+        refreshLayoutMetrics();
       });
     };
 
     const sectionEntered = new Map<string, number>();
     let io: IntersectionObserver | null = null;
     if (isOnEntryHeatmapPage && typeof IntersectionObserver !== "undefined") {
-      io = new IntersectionObserver(
-        (entries) => {
-          const now = Date.now();
-          for (const entry of entries) {
-            const key = entry.target.getAttribute("data-section")?.trim();
-            if (!key) continue;
-            if (entry.isIntersecting) {
-              if (!sectionEntered.has(key)) sectionEntered.set(key, now);
-            } else {
-              const entered = sectionEntered.get(key);
-              if (entered !== undefined) {
-                sectionEntered.delete(key);
-                const dwellMs = now - entered;
-                if (dwellMs >= 400) {
-                  pushEvent({ kind: "section_view", sectionKey: key, dwellMs });
+      try {
+        io = new IntersectionObserver(
+          (entries) => {
+            const now = Date.now();
+            for (const entry of entries) {
+              if (isInsideBlockedElement(entry.target, blockSelector)) continue;
+              const key = entry.target.getAttribute("data-section")?.trim();
+              if (!key) continue;
+              if (entry.isIntersecting) {
+                if (!sectionEntered.has(key)) sectionEntered.set(key, now);
+              } else {
+                const entered = sectionEntered.get(key);
+                if (entered !== undefined) {
+                  sectionEntered.delete(key);
+                  const dwellMs = now - entered;
+                  if (dwellMs >= 400) {
+                    pushEvent({
+                      kind: "section_view",
+                      sectionKey: key.slice(0, 80),
+                      dwellMs,
+                    });
+                  }
                 }
               }
             }
+          },
+          { threshold: 0.35 }
+        );
+        document.querySelectorAll("[data-section]").forEach((el) => {
+          if (!isInsideBlockedElement(el, blockSelector)) {
+            io?.observe(el);
           }
-        },
-        { threshold: 0.35 }
-      );
-      document
-        .querySelectorAll("[data-section]")
-        .forEach((el) => io?.observe(el));
+        });
+      } catch {
+        io = null;
+      }
     }
 
-    document.addEventListener("click", onClick, true);
+    document.addEventListener("click", onClick, { capture: true, passive: true });
     window.addEventListener("scroll", onScroll, { passive: true });
+    window.addEventListener("resize", onResize, { passive: true });
 
     const heatmapInterval = window.setInterval(() => {
       flushHeatmap(false);
@@ -483,7 +621,11 @@ export function FunnelReplayHost(props: FunnelReplayHostProps) {
       for (const [key, entered] of sectionEntered.entries()) {
         const dwellMs = now - entered;
         if (dwellMs >= 400) {
-          pushEvent({ kind: "section_view", sectionKey: key, dwellMs });
+          pushEvent({
+            kind: "section_view",
+            sectionKey: key.slice(0, 80),
+            dwellMs,
+          });
         }
       }
       sectionEntered.clear();
@@ -491,29 +633,41 @@ export function FunnelReplayHost(props: FunnelReplayHostProps) {
 
     const onVisibilityOrHide = () => {
       if (document.visibilityState === "hidden") {
+        sampleScroll();
         flushVisibleSections();
         flushHeatmap(true);
         recorderRef.current?.flushNow(true);
       }
     };
     const onPageHide = () => {
+      sampleScroll();
       flushVisibleSections();
       flushHeatmap(true);
       recorderRef.current?.flushNow(true);
     };
 
-    document.addEventListener("visibilitychange", onVisibilityOrHide);
-    window.addEventListener("pagehide", onPageHide);
+    document.addEventListener("visibilitychange", onVisibilityOrHide, {
+      passive: true,
+    });
+    window.addEventListener("pagehide", onPageHide, { passive: true });
 
     let idleTimer: number | undefined;
+    const bootGen = recorderGenRef.current;
     if (
       session.sampledForReplay &&
       !recorderRef.current &&
       !recorderLoadingRef.current
     ) {
       const bootRecorder = () => {
-        if (recorderRef.current || recorderLoadingRef.current) return;
-        if (consentCheck && !consentCheck()) return;
+        if (
+          !mountedRef.current ||
+          bootGen !== recorderGenRef.current ||
+          recorderRef.current ||
+          recorderLoadingRef.current
+        ) {
+          return;
+        }
+        if (!safeCheckConsent()) return;
         const s = stateRef.current;
         if (!s || !s.sampledForReplay) return;
         recorderLoadingRef.current = true;
@@ -567,6 +721,15 @@ export function FunnelReplayHost(props: FunnelReplayHostProps) {
           },
         })
           .then((handle) => {
+            // Prevent zombie recorder if unmounted, consent revoked, or excluded route entered while importing.
+            if (
+              !mountedRef.current ||
+              bootGen !== recorderGenRef.current ||
+              !safeCheckConsent()
+            ) {
+              handle.stop(false);
+              return;
+            }
             recorderRef.current = handle;
           })
           .catch(() => {})
@@ -583,9 +746,14 @@ export function FunnelReplayHost(props: FunnelReplayHostProps) {
     return () => {
       if (idleTimer !== undefined) window.clearTimeout(idleTimer);
       window.clearInterval(heatmapInterval);
+      if (scrollThrottleTimer !== undefined) {
+        window.clearTimeout(scrollThrottleTimer);
+      }
       if (scrollRaf) window.cancelAnimationFrame(scrollRaf);
+      if (resizeRaf) window.cancelAnimationFrame(resizeRaf);
       document.removeEventListener("click", onClick, true);
       window.removeEventListener("scroll", onScroll);
+      window.removeEventListener("resize", onResize);
       document.removeEventListener("visibilitychange", onVisibilityOrHide);
       window.removeEventListener("pagehide", onPageHide);
       io?.disconnect();
