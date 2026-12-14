@@ -5,8 +5,8 @@ import {
   type HeatmapSummaryResult,
   type ViewportBucket,
 } from "../core";
+import { humanizeKey, prettyTarget } from "./helpers";
 import {
-  FlameIcon,
   MonitorIcon,
   RefreshIcon,
   SmartphoneIcon,
@@ -50,8 +50,10 @@ export function HeatmapDashboard(props: HeatmapDashboardProps) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [iframeDocHeight, setIframeDocHeight] = useState(1800);
+  const [fit, setFit] = useState(1);
 
   const mountedRef = useRef(true);
+  const stageRef = useRef<HTMLDivElement | null>(null);
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const abortRef = useRef<AbortController | null>(null);
@@ -89,6 +91,22 @@ export function HeatmapDashboard(props: HeatmapDashboardProps) {
       loadTimerRef.current = undefined;
     }
   }, [path, preset.height, viewport]);
+
+  // Scale the preview down so a 1440px desktop preset fits a narrower pane.
+  useEffect(() => {
+    const stage = stageRef.current;
+    if (!stage) return;
+    const measure = () => {
+      const pad = 32;
+      const avail = Math.max(120, stage.clientWidth - pad);
+      setFit(Math.max(0.2, Math.min(1, avail / preset.width)));
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const obs = new ResizeObserver(measure);
+    obs.observe(stage);
+    return () => obs.disconnect();
+  }, [preset.width]);
 
   const loadHeatmap = useCallback(async () => {
     abortRef.current?.abort();
@@ -214,7 +232,11 @@ export function HeatmapDashboard(props: HeatmapDashboardProps) {
     };
 
     const radius = viewport === "mobile" ? 24 : 30;
-    for (const pt of data.points) {
+    // Ordinary clicks first, then dead clicks, then rage clicks, so problems stay visible.
+    const weight = (kind: string) =>
+      kind === "rage_click" || kind === "rage_tap" ? 2 : kind === "dead_click" ? 1 : 0;
+    const ordered = [...data.points].sort((a, b) => weight(a.kind) - weight(b.kind));
+    for (const pt of ordered) {
       const pos = resolvePoint(pt);
       if (!pos) continue;
       const grad = drawCtx.createRadialGradient(
@@ -226,17 +248,17 @@ export function HeatmapDashboard(props: HeatmapDashboardProps) {
         radius
       );
       if (pt.kind === "rage_click" || pt.kind === "rage_tap") {
-        grad.addColorStop(0, "rgba(239, 68, 68, 0.72)");
-        grad.addColorStop(0.5, "rgba(249, 115, 22, 0.36)");
-        grad.addColorStop(1, "rgba(249, 115, 22, 0)");
+        grad.addColorStop(0, "rgba(200, 40, 30, 0.78)");
+        grad.addColorStop(0.5, "rgba(200, 40, 30, 0.34)");
+        grad.addColorStop(1, "rgba(200, 40, 30, 0)");
       } else if (pt.kind === "dead_click") {
-        grad.addColorStop(0, "rgba(250, 204, 21, 0.62)");
-        grad.addColorStop(0.5, "rgba(234, 179, 8, 0.25)");
-        grad.addColorStop(1, "rgba(234, 179, 8, 0)");
+        grad.addColorStop(0, "rgba(224, 142, 11, 0.72)");
+        grad.addColorStop(0.5, "rgba(224, 142, 11, 0.3)");
+        grad.addColorStop(1, "rgba(224, 142, 11, 0)");
       } else {
-        grad.addColorStop(0, "rgba(124, 58, 237, 0.55)");
-        grad.addColorStop(0.45, "rgba(56, 189, 248, 0.26)");
-        grad.addColorStop(1, "rgba(56, 189, 248, 0)");
+        grad.addColorStop(0, "rgba(31, 111, 235, 0.6)");
+        grad.addColorStop(0.5, "rgba(31, 111, 235, 0.24)");
+        grad.addColorStop(1, "rgba(31, 111, 235, 0)");
       }
       drawCtx.fillStyle = grad;
       drawCtx.beginPath();
@@ -247,17 +269,19 @@ export function HeatmapDashboard(props: HeatmapDashboardProps) {
     if (data.avgFoldPx > 0 && data.avgFoldPx < height) {
       drawCtx.save();
       drawCtx.setLineDash([8, 6]);
-      drawCtx.strokeStyle = "rgba(250, 204, 21, 0.85)";
+      drawCtx.strokeStyle = "rgba(20, 24, 28, 0.85)";
       drawCtx.lineWidth = 2;
       drawCtx.beginPath();
       drawCtx.moveTo(0, data.avgFoldPx);
       drawCtx.lineTo(width, data.avgFoldPx);
       drawCtx.stroke();
-      drawCtx.fillStyle = "rgba(15, 23, 42, 0.88)";
-      drawCtx.fillRect(8, data.avgFoldPx - 22, 134, 18);
-      drawCtx.fillStyle = "#FDE047";
-      drawCtx.font = "600 11px system-ui, sans-serif";
-      drawCtx.fillText(`Avg fold (${data.avgFoldPx}px)`, 14, data.avgFoldPx - 9);
+      const foldLabel = `Average fold, ${data.avgFoldPx}px`;
+      drawCtx.font = "600 12px system-ui, sans-serif";
+      const labelW = Math.ceil(drawCtx.measureText(foldLabel).width) + 14;
+      drawCtx.fillStyle = "#14181C";
+      drawCtx.fillRect(8, data.avgFoldPx - 24, labelW, 20);
+      drawCtx.fillStyle = "#FFFFFF";
+      drawCtx.fillText(foldLabel, 15, data.avgFoldPx - 10);
       drawCtx.restore();
     }
   }, [data, preset.height, preset.width, viewport]);
@@ -274,6 +298,8 @@ export function HeatmapDashboard(props: HeatmapDashboardProps) {
     ? `${(props.previewOrigin ?? "").replace(/\/+$/, "")}${path}?${HEATMAP_PREVIEW_PARAM}=1`
     : "";
 
+  const frameH = isWebPath ? iframeDocHeight : preset.height;
+
   return (
     <div className="rk-workspace">
       <div className="rk-toolbar">
@@ -281,6 +307,7 @@ export function HeatmapDashboard(props: HeatmapDashboardProps) {
           value={path}
           onChange={(e) => setPath(e.target.value)}
           className="rk-select"
+          aria-label="Page"
         >
           {trackedPaths.map((p) => (
             <option key={p} value={p}>
@@ -289,30 +316,33 @@ export function HeatmapDashboard(props: HeatmapDashboardProps) {
           ))}
         </select>
 
-        <div className="rk-segmented">
+        <div className="rk-segmented" role="group" aria-label="Screen size">
           <button
             type="button"
             onClick={() => setViewport("mobile")}
+            aria-pressed={viewport === "mobile"}
             className={viewport === "mobile" ? "rk-active" : ""}
           >
             <SmartphoneIcon size={13} />
-            mobile
+            Phone
           </button>
           <button
             type="button"
             onClick={() => setViewport("tablet")}
+            aria-pressed={viewport === "tablet"}
             className={viewport === "tablet" ? "rk-active" : ""}
           >
             <TabletIcon size={13} />
-            tablet
+            Tablet
           </button>
           <button
             type="button"
             onClick={() => setViewport("desktop")}
+            aria-pressed={viewport === "desktop"}
             className={viewport === "desktop" ? "rk-active" : ""}
           >
             <MonitorIcon size={13} />
-            desktop
+            Desktop
           </button>
         </div>
 
@@ -320,8 +350,9 @@ export function HeatmapDashboard(props: HeatmapDashboardProps) {
           value={platform}
           onChange={(e) => setPlatform(e.target.value)}
           className="rk-select"
+          aria-label="Platform"
         >
-          <option value="">All platforms</option>
+          <option value="">Any platform</option>
           <option value="web">Web</option>
           <option value="ios">iOS</option>
           <option value="android">Android</option>
@@ -331,15 +362,16 @@ export function HeatmapDashboard(props: HeatmapDashboardProps) {
           value={days}
           onChange={(e) => setDays(Number(e.target.value))}
           className="rk-select"
+          aria-label="Period"
         >
-          <option value={1}>Last 24h</option>
-          <option value={7}>Last 7d</option>
-          <option value={14}>Last 14d</option>
-          <option value={30}>Last 30d</option>
+          <option value={1}>Last 24 hours</option>
+          <option value={7}>Last 7 days</option>
+          <option value={14}>Last 14 days</option>
+          <option value={30}>Last 30 days</option>
         </select>
 
         <label className="rk-check">
-          Opacity
+          Heat strength
           <input
             type="range"
             min={0.15}
@@ -347,224 +379,208 @@ export function HeatmapDashboard(props: HeatmapDashboardProps) {
             step={0.05}
             value={opacity}
             onChange={(e) => setOpacity(Number(e.target.value))}
-            style={{ width: 80 }}
+            style={{ width: 84 }}
           />
         </label>
 
         <div className="rk-toolbar-right">
           {data ? (
-            <span
-              style={{
-                color: "#94A3B8",
-                display: "inline-flex",
-                alignItems: "center",
-                gap: 10,
-              }}
-            >
-              <span>{data.totalSessions} sessions</span>
+            <>
+              <span>
+                {data.totalSessions} {data.totalSessions === 1 ? "session" : "sessions"}
+              </span>
               <span>{data.totalClicks} clicks</span>
-              <span style={{ color: "#F87171" }}>
+              <span className={data.totalRageClicks > 0 ? "rk-rage" : ""}>
                 {data.totalRageClicks} rage
               </span>
-              <span style={{ color: "#FCD34D" }}>
+              <span className={data.totalDeadClicks > 0 ? "rk-dead" : ""}>
                 {data.totalDeadClicks} dead
               </span>
-            </span>
+            </>
           ) : null}
-          <button
-            type="button"
-            className="rk-btn"
-            onClick={() => void loadHeatmap()}
-          >
+          <button type="button" className="rk-btn" onClick={() => void loadHeatmap()}>
             <RefreshIcon size={13} />
             Refresh
           </button>
         </div>
       </div>
 
-      {error ? <div className="rk-error">{error}</div> : null}
+      {error ? (
+        <div className="rk-error" role="alert">
+          Could not load: {error}. Check the API route and press Refresh.
+        </div>
+      ) : null}
 
-      <div className="rk-grid-2">
-        <div className="rk-heatmap-stage">
+      <div className="rk-grid-heat">
+        <div className="rk-heat-stage" ref={stageRef}>
           <div
-            className="rk-heatmap-frame"
-            style={{ width: preset.width, height: iframeDocHeight }}
+            className="rk-heat-fit"
+            style={{
+              width: Math.round(preset.width * fit),
+              height: Math.round(frameH * fit),
+            }}
           >
-            {isWebPath ? (
-              <iframe
-                ref={iframeRef}
-                key={`${path}-${viewport}`}
-                src={previewSrc}
-                title={`Heatmap preview ${path}`}
-                onLoad={() => {
-                  if (loadTimerRef.current !== undefined) {
-                    window.clearTimeout(loadTimerRef.current);
-                  }
-                  loadTimerRef.current = window.setTimeout(() => {
-                    loadTimerRef.current = undefined;
-                    if (mountedRef.current) drawHeatmapCanvasRef.current();
-                  }, 450);
-                }}
-                style={{
-                  width: preset.width,
-                  height: iframeDocHeight,
-                  border: 0,
-                  background: "#fff",
-                }}
+            <div
+              className="rk-heat-frame"
+              style={{
+                width: preset.width,
+                height: frameH,
+                transform: `scale(${fit})`,
+              }}
+            >
+              {isWebPath ? (
+                <iframe
+                  ref={iframeRef}
+                  key={`${path}-${viewport}`}
+                  src={previewSrc}
+                  title={`Page preview for ${path}`}
+                  onLoad={() => {
+                    if (loadTimerRef.current !== undefined) {
+                      window.clearTimeout(loadTimerRef.current);
+                    }
+                    loadTimerRef.current = window.setTimeout(() => {
+                      loadTimerRef.current = undefined;
+                      if (mountedRef.current) drawHeatmapCanvasRef.current();
+                    }, 450);
+                  }}
+                  style={{
+                    width: preset.width,
+                    height: iframeDocHeight,
+                    border: 0,
+                    background: "#fff",
+                    display: "block",
+                  }}
+                />
+              ) : (
+                <div
+                  className="rk-heat-native"
+                  style={{ width: preset.width, height: preset.height }}
+                >
+                  Native screen “{path}”. Taps are plotted by position; there is
+                  no page preview for app screens.
+                </div>
+              )}
+              <canvas
+                ref={canvasRef}
+                className="rk-heat-canvas"
+                style={{ opacity }}
               />
-            ) : (
-              <div
-                style={{
-                  width: preset.width,
-                  height: preset.height,
-                  background: "#0F172A",
-                  color: "#94A3B8",
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "center",
-                  fontSize: 13,
-                }}
-              >
-                Mobile screen canvas: {path}
-              </div>
-            )}
-            <canvas
-              ref={canvasRef}
-              className="rk-heatmap-canvas"
-              style={{ opacity }}
-            />
+            </div>
           </div>
         </div>
 
-        <aside className="rk-pane-right">
+        <aside className="rk-pane-side" aria-label="Heatmap numbers">
+          <ul className="rk-key" aria-label="Colour key">
+            <li>
+              <span className="rk-swatch" style={{ background: "#1F6FEB" }} />
+              Clicks
+            </li>
+            <li>
+              <span className="rk-swatch" style={{ background: "#C8281E" }} />
+              Rage clicks
+            </li>
+            <li>
+              <span className="rk-swatch" style={{ background: "#E08E0B" }} />
+              Dead clicks
+            </li>
+            <li>
+              <span className="rk-swatch-line" />
+              Average fold
+            </li>
+          </ul>
+
           {loading ? (
-            <div style={{ fontSize: 12, color: "#94A3B8" }}>
-              Loading heatmap metrics…
-            </div>
+            <div className="rk-empty">Loading the heatmap…</div>
           ) : !data ? null : (
             <>
-              <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-                <div style={{ fontSize: 12, fontWeight: 600, color: "#fff" }}>
-                  Scroll Depth
-                </div>
-                {data.scrollDepthBands.map((b) => (
-                  <div key={b.depthPct}>
-                    <div
-                      className="rk-row-between"
-                      style={{
-                        fontSize: 11,
-                        color: "#CBD5E1",
-                        marginBottom: 3,
-                      }}
-                    >
-                      <span>{b.depthPct}% depth</span>
-                      <span>
-                        {b.reachPct}% ({b.sessionsReached})
-                      </span>
-                    </div>
-                    <div className="rk-bar-track">
-                      <div
-                        className="rk-bar-fill"
-                        style={{ width: `${b.reachPct}%` }}
-                      />
-                    </div>
-                  </div>
-                ))}
-              </div>
+              <h2 className="rk-side-title">How far people scrolled</h2>
+              <table className="rk-table">
+                <thead>
+                  <tr>
+                    <th>Depth</th>
+                    <th>Sessions that got there</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {data.scrollDepthBands.map((b) => (
+                    <tr key={b.depthPct}>
+                      <td style={{ width: 64 }}>{b.depthPct}%</td>
+                      <td>
+                        {Math.round(b.reachPct)}% ({b.sessionsReached})
+                        <span className="rk-bar">
+                          <i style={{ width: `${b.reachPct}%` }} />
+                        </span>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
 
-              <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-                <div
-                  style={{
-                    fontSize: 12,
-                    fontWeight: 600,
-                    color: "#fff",
-                    display: "flex",
-                    alignItems: "center",
-                    gap: 6,
-                  }}
-                >
-                  <FlameIcon size={14} />
-                  Top Clicked Targets ({data.clickClusters.length})
+              <h2 className="rk-side-title">Most clicked</h2>
+              {data.clickClusters.length === 0 ? (
+                <div className="rk-empty">
+                  No clicks for these filters. Try a longer period or another
+                  screen size.
                 </div>
-                {data.clickClusters.length === 0 ? (
-                  <div style={{ fontSize: 12, color: "#64748B" }}>
-                    No clicks recorded for this filter yet.
-                  </div>
-                ) : (
-                  <ul
-                    className="rk-list"
-                    style={{ display: "flex", flexDirection: "column", gap: 6 }}
-                  >
-                    {data.clickClusters.slice(0, 15).map((c) => (
-                      <li key={c.targetKey} className="rk-card">
-                        <div
-                          className="rk-mono rk-truncate"
-                          style={{ fontSize: 11, color: "#E2E8F0" }}
-                          title={c.targetKey}
-                        >
-                          {c.targetKey}
-                        </div>
-                        <div
-                          style={{
-                            display: "flex",
-                            alignItems: "center",
-                            gap: 8,
-                            fontSize: 11,
-                            color: "#94A3B8",
-                          }}
-                        >
-                          <span style={{ color: "#fff", fontWeight: 600 }}>
-                            {c.clicks} clicks
-                          </span>
-                          {c.rageClicks > 0 ? (
-                            <span style={{ color: "#F87171" }}>
-                              {c.rageClicks} rage
-                            </span>
-                          ) : null}
-                          {c.deadClicks > 0 ? (
-                            <span style={{ color: "#FCD34D" }}>
-                              {c.deadClicks} dead
-                            </span>
-                          ) : null}
-                        </div>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </div>
+              ) : (
+                <table className="rk-table">
+                  <thead>
+                    <tr>
+                      <th>Element</th>
+                      <th className="rk-num">Clicks</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {data.clickClusters.slice(0, 15).map((c) => {
+                      const el = prettyTarget(c.targetKey);
+                      return (
+                        <tr key={c.targetKey}>
+                          <td
+                            className={el.isSelector ? "rk-wrap rk-code" : "rk-wrap"}
+                            title={c.targetKey}
+                          >
+                            {el.text}
+                          </td>
+                          <td className="rk-num" style={{ whiteSpace: "nowrap" }}>
+                            {c.clicks}
+                            {c.rageClicks > 0 ? (
+                              <span className="rk-rage"> {c.rageClicks} rage</span>
+                            ) : null}
+                            {c.deadClicks > 0 ? (
+                              <span className="rk-dead"> {c.deadClicks} dead</span>
+                            ) : null}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              )}
 
               {data.sections.length > 0 ? (
-                <div
-                  style={{ display: "flex", flexDirection: "column", gap: 8 }}
-                >
-                  <div style={{ fontSize: 12, fontWeight: 600, color: "#fff" }}>
-                    Section Reach &amp; Dwell
-                  </div>
-                  <ul
-                    className="rk-list"
-                    style={{ display: "flex", flexDirection: "column", gap: 6 }}
-                  >
-                    {data.sections.map((s) => (
-                      <li key={s.sectionKey} className="rk-card">
-                        <div className="rk-row-between">
-                          <span style={{ color: "#E2E8F0", fontWeight: 500 }}>
-                            {s.sectionKey}
-                          </span>
-                          <span
-                            style={{
-                              color: "#94A3B8",
-                              display: "inline-flex",
-                              gap: 8,
-                            }}
-                          >
-                            <span>{s.reachPct}%</span>
-                            <span>{(s.avgDwellMs / 1000).toFixed(1)}s</span>
-                          </span>
-                        </div>
-                      </li>
-                    ))}
-                  </ul>
-                </div>
+                <>
+                  <h2 className="rk-side-title">Sections seen</h2>
+                  <table className="rk-table">
+                    <thead>
+                      <tr>
+                        <th>Section</th>
+                        <th className="rk-num">Reached</th>
+                        <th className="rk-num">Avg time</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {data.sections.map((s) => (
+                        <tr key={s.sectionKey}>
+                          <td className="rk-wrap">{humanizeKey(s.sectionKey)}</td>
+                          <td className="rk-num">{Math.round(s.reachPct)}%</td>
+                          <td className="rk-num">
+                            {(s.avgDwellMs / 1000).toFixed(1)}s
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </>
               ) : null}
             </>
           )}

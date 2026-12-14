@@ -6,6 +6,11 @@ import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import {
   buildStageFilterOptions,
+  eventLabel,
+  eventLane,
+  prettyTarget,
+  readableOn,
+  rulerMarks,
   formatDuration,
   formatRelativeAge,
   stageBadgeTone,
@@ -279,6 +284,24 @@ test("ui components SSR-render cleanly and helpers handle invalid dates/NaN", ()
   assert.equal(stageBadgeTone("paid"), "rk-badge-emerald");
   assert.equal(stageBadgeTone("entry"), "rk-badge-slate");
 
+  assert.equal(eventLabel("rage_click"), "Rage click");
+  assert.equal(eventLabel("some_new_kind"), "Some new kind");
+  assert.equal(eventLane("rage_tap"), "rage");
+  assert.equal(eventLane("section_view"), "page");
+  assert.equal(eventLane("milestone"), "step");
+  assert.deepEqual(prettyTarget('[data-track-id="apply-promo"]'), {
+    text: "apply-promo",
+    isSelector: false,
+  });
+  assert.equal(prettyTarget("button.cta > span").isSelector, true);
+  assert.equal(prettyTarget("checkout_start").isSelector, false);
+  assert.equal(prettyTarget(null).text, "-");
+  assert.equal(readableOn("#FFFFFF"), "#14181C");
+  assert.equal(readableOn("#1D5B41"), "#FFFFFF");
+  assert.equal(readableOn("not-a-colour"), undefined);
+  assert.deepEqual(rulerMarks(12_000), [0, 2000, 4000, 6000, 8000, 10000, 12000]);
+  assert.deepEqual(rulerMarks(0), [0]);
+
   const opts = buildStageFilterOptions(["entry", "chat", "signup", "paid"]);
   assert.ok(opts.some((o) => o.value === "dropped_after_entry"));
   assert.ok(opts.some((o) => o.value === "dropped_at_chat"));
@@ -293,7 +316,12 @@ test("ui components SSR-render cleanly and helpers handle invalid dates/NaN", ()
     )
   );
   assert.ok(replayHtml.includes("Test Analytics"));
-  assert.ok(replayHtml.includes("Session Replays"));
+  assert.ok(replayHtml.includes(">Replays<"));
+  assert.ok(replayHtml.includes('data-rk-theme="light"'));
+  // The five timeline lanes render even before a session loads.
+  for (const lane of ["Clicks", "Rage clicks", "Dead clicks", "Pages, sections", "Funnel steps"]) {
+    assert.ok(replayHtml.includes(lane), `missing lane ${lane}`);
+  }
 
   const heatmapHtml = renderToStaticMarkup(
     React.createElement(
@@ -302,5 +330,16 @@ test("ui components SSR-render cleanly and helpers handle invalid dates/NaN", ()
       React.createElement(HeatmapDashboard, null)
     )
   );
-  assert.ok(heatmapHtml.includes("Heatmap preview /"));
+  assert.ok(heatmapHtml.includes("Page preview for /"));
+
+  const darkHtml = renderToStaticMarkup(
+    React.createElement(
+      InternalAdminShell,
+      { title: "Test Analytics", theme: "dark", accentColor: "#FFD400" },
+      React.createElement(HeatmapDashboard, null)
+    )
+  );
+  assert.ok(darkHtml.includes('data-rk-theme="dark"'));
+  // A light accent gets dark text on top of it.
+  assert.ok(darkHtml.includes("--rk-on-accent:#14181C"));
 });

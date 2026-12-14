@@ -2,22 +2,22 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import type { ReplayDetailResult, ReplaySessionRow } from "../core";
 import {
   buildStageFilterOptions,
+  eventLabel,
+  eventLane,
   formatDuration,
   formatRelativeAge,
-  stageBadgeTone,
+  humanizeKey,
+  prettyTarget,
+  rulerMarks,
+  type EventLane,
 } from "./helpers";
 import {
-  ClickIcon,
-  ClockIcon,
-  ExternalLinkIcon,
-  FlameIcon,
   MonitorIcon,
   PauseIcon,
   PlayIcon,
   RefreshIcon,
   SmartphoneIcon,
   TabletIcon,
-  TrashIcon,
 } from "./icons";
 import { useReplayAdminContext } from "./InternalAdminShell";
 
@@ -29,8 +29,25 @@ export interface ReplayDashboardProps {
   trackedPaths?: readonly string[];
   funnelStages?: readonly string[];
   initialSessionId?: string | null;
+  /** Colour of the replayed pointer trail. Defaults to the shell's accent. */
   accentColor?: string;
 }
+
+const TAPE_LANES: ReadonlyArray<{ lane: EventLane; label: string }> = [
+  { lane: "click", label: "Clicks" },
+  { lane: "rage", label: "Rage clicks" },
+  { lane: "dead", label: "Dead clicks" },
+  { lane: "page", label: "Pages, sections" },
+  { lane: "step", label: "Funnel steps" },
+];
+
+const TICK_CLASS: Record<EventLane, string> = {
+  click: "rk-tick",
+  rage: "rk-tick rk-tick-rage",
+  dead: "rk-tick rk-tick-dead",
+  page: "rk-tick rk-tick-page",
+  step: "rk-tick rk-tick-step",
+};
 
 export function ReplayDashboard(props: ReplayDashboardProps) {
   const ctx = useReplayAdminContext();
@@ -38,7 +55,7 @@ export function ReplayDashboard(props: ReplayDashboardProps) {
   const heatmapsHref = props.heatmapsHref ?? ctx.heatmapsHref;
   const trackedPaths = props.trackedPaths ?? ctx.trackedPaths;
   const funnelStages = props.funnelStages ?? ctx.funnelStages;
-  const accentColor = props.accentColor ?? "#5B34E6";
+  const accentColor = props.accentColor;
 
   const [pathFilter, setPathFilter] = useState<string>("");
   const [stageFilter, setStageFilter] = useState<string>("all");
@@ -85,6 +102,8 @@ export function ReplayDashboard(props: ReplayDashboardProps) {
   const [activeUrl, setActiveUrl] = useState<string>("");
 
   const mountedRef = useRef(true);
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const logPaneRef = useRef<HTMLElement | null>(null);
   const stageWrapRef = useRef<HTMLDivElement | null>(null);
   const playerMountRef = useRef<HTMLDivElement | null>(null);
   const replayerRef = useRef<any>(null);
@@ -282,12 +301,23 @@ export function ReplayDashboard(props: ReplayDashboardProps) {
     void import("rrweb")
       .then(({ Replayer }) => {
         if (cancelled || !mountedRef.current || !playerMountRef.current) return;
+        let trailColor = accentColor;
+        if (!trailColor && rootRef.current) {
+          trailColor = window
+            .getComputedStyle(rootRef.current)
+            .getPropertyValue("--rk-accent")
+            .trim();
+        }
         const replayer = new Replayer(detail.events as any, {
           root: playerMountRef.current,
           speed: speedRef.current,
           skipInactive: skipInactiveRef.current,
           showWarning: false,
-          mouseTail: { strokeStyle: accentColor, lineWidth: 2 },
+          // Blocked elements arrive as empty boxes; shade them so they read as hidden, not broken.
+          insertStyleRules: [
+            "[data-replay-block], .rr-block { background: #E6EAEE !important; outline: 1px dashed #77818B; outline-offset: -1px; }",
+          ],
+          mouseTail: { strokeStyle: trailColor || "#14181C", lineWidth: 2 },
         });
         replayerRef.current = replayer;
 
@@ -463,9 +493,29 @@ export function ReplayDashboard(props: ReplayDashboardProps) {
     }
   };
 
+  // Where the recording's first frame sits on the visit's clock (0 for old recordings).
+  const clockShiftMs = useMemo(() => {
+    const evs = detail?.events as
+      | Array<{ type?: number; timestamp?: number; data?: any }>
+      | undefined;
+    if (!evs || evs.length === 0) return 0;
+    const first = evs[0]?.timestamp;
+    const sync = evs.find((e) => e?.type === 5 && e?.data?.tag === "rk-clock");
+    const tMs = sync?.data?.payload?.tMs;
+    if (
+      typeof first !== "number" ||
+      typeof tMs !== "number" ||
+      typeof sync?.timestamp !== "number"
+    ) {
+      return 0;
+    }
+    return tMs - (sync.timestamp - first);
+  }, [detail]);
+
   const markerPins = useMemo(() => {
     if (!detail || totalTimeMs <= 0) return [];
-    const startMs = new Date(detail.session.startedAt).getTime();
+    const startMs =
+      new Date(detail.session.startedAt).getTime() + clockShiftMs;
     return detail.markers
       .map((m) => {
         const offsetMs = Math.max(
@@ -479,17 +529,58 @@ export function ReplayDashboard(props: ReplayDashboardProps) {
         };
       })
       .filter((m) => m.kind !== "scroll");
-  }, [detail, totalTimeMs]);
+  }, [clockShiftMs, detail, totalTimeMs]);
+
+  const currentMarkerId = useMemo(() => {
+    let found: string | number | null = null;
+    for (const m of markerPins) {
+      if (m.offsetMs <= currentTimeMs + 150) found = m.id;
+      else break;
+    }
+    return found;
+  }, [currentTimeMs, markerPins]);
+
+  // Keep the current event in view in the log, without moving the page itself.
+  useEffect(() => {
+    const pane = logPaneRef.current;
+    if (!pane || currentMarkerId === null) return;
+    if (pane.scrollHeight <= pane.clientHeight + 1) return;
+    const row = pane.querySelector<HTMLElement>("tr.rk-current");
+    if (!row) return;
+    const paneBox = pane.getBoundingClientRect();
+    const rowBox = row.getBoundingClientRect();
+    const top = rowBox.top - paneBox.top + pane.scrollTop;
+    const bottom = top + rowBox.height;
+    if (top < pane.scrollTop + 8) pane.scrollTop = Math.max(0, top - 8);
+    else if (bottom > pane.scrollTop + pane.clientHeight - 40) {
+      // Leave a row of context below the current event.
+      pane.scrollTop = bottom - pane.clientHeight + 40;
+    }
+  }, [currentMarkerId]);
+
+  const marks = useMemo(() => rulerMarks(totalTimeMs), [totalTimeMs]);
+  const playedPct =
+    totalTimeMs > 0 ? Math.min(100, (currentTimeMs / totalTimeMs) * 100) : 0;
+  const hasRecording = Boolean(detail && detail.events.length >= 2);
+  const session = detail?.session ?? null;
+
+  const seekFromPointer = (e: React.MouseEvent<HTMLDivElement>) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    if (rect.width <= 0 || totalTimeMs <= 0) return;
+    const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+    seekTo(ratio * totalTimeMs);
+  };
 
   return (
-    <div className="rk-workspace">
+    <div className="rk-workspace" ref={rootRef}>
       <div className="rk-toolbar">
         <select
           value={pathFilter}
           onChange={(e) => setPathFilter(e.target.value)}
           className="rk-select"
+          aria-label="Entry page"
         >
-          <option value="">All entry paths</option>
+          <option value="">Any page</option>
           {trackedPaths.map((p) => (
             <option key={p} value={p}>
               {p}
@@ -501,6 +592,7 @@ export function ReplayDashboard(props: ReplayDashboardProps) {
           value={stageFilter}
           onChange={(e) => setStageFilter(e.target.value)}
           className="rk-select"
+          aria-label="Funnel stage"
         >
           {stageOptions.map((o) => (
             <option key={o.value} value={o.value}>
@@ -513,9 +605,10 @@ export function ReplayDashboard(props: ReplayDashboardProps) {
           value={deviceFilter}
           onChange={(e) => setDeviceFilter(e.target.value)}
           className="rk-select"
+          aria-label="Device"
         >
-          <option value="">All devices</option>
-          <option value="mobile">Mobile</option>
+          <option value="">Any device</option>
+          <option value="mobile">Phone</option>
           <option value="tablet">Tablet</option>
           <option value="desktop">Desktop</option>
         </select>
@@ -524,8 +617,9 @@ export function ReplayDashboard(props: ReplayDashboardProps) {
           value={platformFilter}
           onChange={(e) => setPlatformFilter(e.target.value)}
           className="rk-select"
+          aria-label="Platform"
         >
-          <option value="">All platforms</option>
+          <option value="">Any platform</option>
           <option value="web">Web</option>
           <option value="ios">iOS</option>
           <option value="android">Android</option>
@@ -535,20 +629,22 @@ export function ReplayDashboard(props: ReplayDashboardProps) {
           value={days}
           onChange={(e) => setDays(Number(e.target.value))}
           className="rk-select"
+          aria-label="Period"
         >
-          <option value={1}>Last 24h</option>
-          <option value={7}>Last 7d</option>
-          <option value={14}>Last 14d</option>
-          <option value={30}>Last 30d</option>
+          <option value={1}>Last 24 hours</option>
+          <option value={7}>Last 7 days</option>
+          <option value={14}>Last 14 days</option>
+          <option value={30}>Last 30 days</option>
         </select>
 
         <select
           value={sort}
           onChange={(e) => setSort(e.target.value)}
           className="rk-select"
+          aria-label="Sort"
         >
-          <option value="newest">Newest</option>
-          <option value="longest">Longest</option>
+          <option value="newest">Newest first</option>
+          <option value="longest">Longest first</option>
           <option value="most_rage">Most rage clicks</option>
           <option value="most_clicks">Most clicks</option>
           <option value="deepest_scroll">Deepest scroll</option>
@@ -560,7 +656,7 @@ export function ReplayDashboard(props: ReplayDashboardProps) {
             checked={rageOnly}
             onChange={(e) => setRageOnly(e.target.checked)}
           />
-          Rage only
+          Rage clicks only
         </label>
 
         <label className="rk-check">
@@ -569,176 +665,132 @@ export function ReplayDashboard(props: ReplayDashboardProps) {
             checked={hasReplayOnly}
             onChange={(e) => setHasReplayOnly(e.target.checked)}
           />
-          Has video replay
+          With a recording
         </label>
 
         <div className="rk-toolbar-right">
-          <span style={{ color: "#94A3B8" }}>{total} sessions</span>
-          <button
-            type="button"
-            className="rk-btn"
-            onClick={() => void loadList()}
-          >
+          <span>
+            {total} {total === 1 ? "session" : "sessions"}
+          </span>
+          <button type="button" className="rk-btn" onClick={() => void loadList()}>
             <RefreshIcon size={13} />
             Refresh
           </button>
         </div>
       </div>
 
-      {error ? <div className="rk-error">{error}</div> : null}
+      {error ? (
+        <div className="rk-error" role="alert">
+          Could not load: {error}. Check the API route and press Refresh.
+        </div>
+      ) : null}
 
-      <div className="rk-grid-3">
-        <aside className="rk-pane-left">
+      <div className="rk-grid-replay">
+        <aside className="rk-pane-list" aria-label="Sessions">
           {listLoading ? (
-            <div style={{ padding: 20, fontSize: 12, color: "#94A3B8" }}>
-              Loading recordings…
-            </div>
+            <div className="rk-empty">Loading sessions…</div>
           ) : sessions.length === 0 ? (
-            <div style={{ padding: 20, fontSize: 12, color: "#94A3B8" }}>
-              No sessions match these filters yet.
+            <div className="rk-empty">
+              <strong>No sessions match these filters.</strong>
+              Widen the period or clear a filter. New visits appear here within
+              a few seconds of the page closing.
             </div>
           ) : (
-            <ul className="rk-list">
+            <>
+              <div className="rk-srow-head" aria-hidden="true">
+                <span>Started</span>
+                <span>Entry</span>
+                <span className="rk-num">Length</span>
+                <span className="rk-num">Clicks</span>
+                <span>Got to</span>
+              </div>
               {sessions.map((s) => {
                 const active = s.sessionId === selectedId;
                 const seen = watched.has(s.sessionId);
+                const stageIndex = funnelStages.indexOf(s.furthestStage);
+                const sub = [
+                  s.platform !== "web" ? s.platform : "",
+                  s.country || "",
+                  s.hasReplay ? "" : "no recording",
+                ]
+                  .filter(Boolean)
+                  .join(", ");
                 return (
-                  <li key={s.sessionId} className="rk-list-item">
-                    <button
-                      type="button"
-                      onClick={() => setSelectedId(s.sessionId)}
-                      className={`rk-session-btn${active ? " rk-active" : ""}`}
-                    >
-                      <div className="rk-row-between">
-                        <div
-                          style={{
-                            display: "flex",
-                            alignItems: "center",
-                            gap: 6,
-                            minWidth: 0,
-                          }}
-                        >
-                          {s.deviceType === "mobile" ? (
-                            <SmartphoneIcon size={13} />
-                          ) : s.deviceType === "tablet" ? (
-                            <TabletIcon size={13} />
-                          ) : (
-                            <MonitorIcon size={13} />
-                          )}
-                          <span
-                            className="rk-truncate"
-                            style={{
-                              fontSize: 12,
-                              fontWeight: 600,
-                              color: seen ? "#94A3B8" : "#fff",
-                            }}
-                          >
-                            {s.path}
-                          </span>
-                          {s.platform !== "web" ? (
-                            <span className="rk-badge rk-badge-sky">
-                              {s.platform}
-                            </span>
-                          ) : null}
-                          {s.country ? (
-                            <span className="rk-badge rk-badge-slate">
-                              {s.country}
-                            </span>
-                          ) : null}
-                        </div>
-                        <span
-                          style={{
-                            fontSize: 11,
-                            color: "#64748B",
-                            flexShrink: 0,
-                          }}
-                        >
-                          {formatRelativeAge(s.startedAt)}
+                  <button
+                    key={s.sessionId}
+                    type="button"
+                    onClick={() => setSelectedId(s.sessionId)}
+                    aria-pressed={active}
+                    className={`rk-srow${active ? " rk-active" : ""}`}
+                  >
+                    <span className="rk-srow-when">
+                      {s.deviceType === "mobile" ? (
+                        <SmartphoneIcon size={14} />
+                      ) : s.deviceType === "tablet" ? (
+                        <TabletIcon size={14} />
+                      ) : (
+                        <MonitorIcon size={14} />
+                      )}
+                      {formatRelativeAge(s.startedAt)}
+                    </span>
+                    <span className="rk-srow-path">
+                      <span
+                        className="rk-truncate"
+                        style={{ fontWeight: seen ? 400 : 600 }}
+                        title={s.path}
+                      >
+                        {s.path}
+                      </span>
+                      {sub ? <span className="rk-srow-sub rk-truncate">{sub}</span> : null}
+                    </span>
+                    <span className="rk-num">{formatDuration(s.durationMs)}</span>
+                    <span className="rk-num">
+                      {s.clickCount}
+                      {s.rageClickCount > 0 ? (
+                        <span className="rk-rage" title="Rage clicks">
+                          {" "}
+                          +{s.rageClickCount}
                         </span>
-                      </div>
-
-                      <div className="rk-meta-row">
-                        <span
-                          className={`rk-badge ${stageBadgeTone(s.furthestStage)}`}
-                        >
-                          {s.furthestStage}
+                      ) : null}
+                    </span>
+                    <span className="rk-stage-cell">
+                      <span className="rk-truncate">
+                        {humanizeKey(s.furthestStage)}
+                      </span>
+                      {stageIndex >= 0 ? (
+                        <span className="rk-meter" aria-hidden="true">
+                          {funnelStages.map((st, i) => (
+                            <i key={st} className={i <= stageIndex ? "rk-on" : ""} />
+                          ))}
                         </span>
-                        <span
-                          style={{
-                            fontSize: 11,
-                            color: "#94A3B8",
-                            display: "inline-flex",
-                            alignItems: "center",
-                            gap: 3,
-                          }}
-                        >
-                          <ClockIcon size={11} />
-                          {formatDuration(s.durationMs)}
-                        </span>
-                        <span
-                          style={{
-                            fontSize: 11,
-                            color: "#94A3B8",
-                            display: "inline-flex",
-                            alignItems: "center",
-                            gap: 3,
-                          }}
-                        >
-                          <ClickIcon size={11} />
-                          {s.clickCount}
-                        </span>
-                        {s.rageClickCount > 0 ? (
-                          <span className="rk-badge rk-badge-red">
-                            <FlameIcon size={11} />
-                            {s.rageClickCount}
-                          </span>
-                        ) : null}
-                        {!s.hasReplay ? (
-                          <span
-                            style={{
-                              fontSize: 10,
-                              color: "#64748B",
-                              marginLeft: "auto",
-                            }}
-                          >
-                            metrics only
-                          </span>
-                        ) : null}
-                      </div>
-                    </button>
-                  </li>
+                      ) : null}
+                    </span>
+                  </button>
                 );
               })}
-            </ul>
+            </>
           )}
         </aside>
 
-        <section className="rk-stage-col">
-          <div className="rk-chrome-bar">
-            <div className="rk-mono rk-truncate" style={{ color: "#CBD5E1" }}>
-              {activeUrl || detail?.session.path || "Select a recording"}
+        <section className="rk-deck" aria-label="Replay">
+          <div className="rk-deck-bar">
+            <div className="rk-truncate" title={activeUrl || session?.path || ""}>
+              {activeUrl || session?.path || "No session selected"}
             </div>
-            {detail ? (
-              <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+            {session ? (
+              <div className="rk-deck-actions">
                 <a
-                  href={`${heatmapsHref}?path=${encodeURIComponent(detail.session.path)}`}
-                  style={{
-                    display: "inline-flex",
-                    alignItems: "center",
-                    gap: 4,
-                    color: "#94A3B8",
-                    textDecoration: "none",
-                  }}
+                  className="rk-link"
+                  href={`${heatmapsHref}?path=${encodeURIComponent(session.path)}`}
                 >
-                  Heatmap <ExternalLinkIcon size={12} />
+                  Heatmap of this page
                 </a>
                 <button
                   type="button"
-                  onClick={() => void handleDelete(detail.session.sessionId)}
-                  className="rk-btn rk-btn-danger"
-                  title="Delete replay"
+                  onClick={() => void handleDelete(session.sessionId)}
+                  className="rk-btn rk-btn-quiet"
                 >
-                  <TrashIcon size={14} />
+                  Delete
                 </button>
               </div>
             ) : null}
@@ -746,240 +798,211 @@ export function ReplayDashboard(props: ReplayDashboardProps) {
 
           <div ref={stageWrapRef} className="rk-stage-wrap">
             {detailLoading ? (
-              <div style={{ fontSize: 12, color: "#94A3B8" }}>
-                Loading recording chunks…
-              </div>
+              <div className="rk-note">Loading the recording…</div>
             ) : !detail ? (
-              <div style={{ fontSize: 12, color: "#64748B" }}>
-                Pick a session from the left playlist to replay.
+              <div className="rk-empty">
+                <strong>Pick a session.</strong>
+                Choose a row on the left to watch what that visitor did.
               </div>
-            ) : !detail.session.hasReplay || detail.events.length < 2 ? (
-              <div
-                style={{
-                  maxWidth: 360,
-                  textAlign: "center",
-                  fontSize: 12,
-                  color: "#94A3B8",
-                  lineHeight: 1.5,
-                }}
-              >
-                <div style={{ color: "#E2E8F0", fontWeight: 600, marginBottom: 6 }}>
-                  Metrics &amp; event timeline only
-                </div>
-                <div>
-                  Inspect clicks, taps, scroll depth, and funnel milestones in
-                  the right panel.
-                </div>
+            ) : !hasRecording ? (
+              <div className="rk-empty">
+                <strong>This session has no recording.</strong>
+                It was outside the recording sample. The tape and the event log
+                below still show every click and step.
               </div>
             ) : null}
             <div
               ref={playerMountRef}
               className="rk-player-frame"
-              style={{
-                display:
-                  detail && detail.events.length >= 2 ? "block" : "none",
-              }}
+              style={{ display: hasRecording ? "block" : "none" }}
             />
           </div>
 
           <div className="rk-transport">
-            <div
-              className="rk-scrubber"
-              onClick={(e) => {
-                const rect = e.currentTarget.getBoundingClientRect();
-                if (rect.width <= 0 || totalTimeMs <= 0) return;
-                const ratio = Math.max(
-                  0,
-                  Math.min(1, (e.clientX - rect.left) / rect.width)
-                );
-                seekTo(ratio * totalTimeMs);
-              }}
-            >
-              <div className="rk-scrubber-track">
-                <div
-                  className="rk-scrubber-fill"
-                  style={{
-                    width: `${
-                      totalTimeMs > 0
-                        ? Math.min(100, (currentTimeMs / totalTimeMs) * 100)
-                        : 0
-                    }%`,
-                  }}
-                />
+            <div className="rk-transport-left">
+              <button
+                type="button"
+                onClick={togglePlay}
+                disabled={!hasRecording}
+                className="rk-btn rk-btn-primary"
+              >
+                {playing ? <PauseIcon size={13} /> : <PlayIcon size={13} />}
+                {playing ? "Pause" : "Play"}
+              </button>
+              <div className="rk-timecode" aria-label="Position">
+                {formatDuration(currentTimeMs)}
+                <span> / {formatDuration(totalTimeMs)}</span>
               </div>
-              {markerPins.map((pin) => (
-                <div
-                  key={pin.id}
-                  title={`${pin.kind}: ${pin.targetKey || pin.sectionKey || ""}`}
-                  className={`rk-pin ${
-                    pin.kind === "rage_click" || pin.kind === "rage_tap"
-                      ? "rk-pin-rage"
-                      : pin.kind === "milestone"
-                        ? "rk-pin-milestone"
-                        : pin.kind === "navigation" || pin.kind === "screen_view"
-                          ? "rk-pin-nav"
-                          : "rk-pin-click"
-                  }`}
-                  style={{ left: `${pin.pct}%` }}
-                />
-              ))}
             </div>
-
-            <div className="rk-transport-row">
-              <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-                <button
-                  type="button"
-                  onClick={togglePlay}
-                  disabled={!detail || detail.events.length < 2}
-                  className="rk-btn rk-btn-primary"
-                >
-                  {playing ? <PauseIcon size={13} /> : <PlayIcon size={13} />}
-                  {playing ? "Pause" : "Play"}
-                </button>
-                <span className="rk-mono" style={{ color: "#CBD5E1" }}>
-                  {formatDuration(currentTimeMs)} / {formatDuration(totalTimeMs)}
-                </span>
-              </div>
-
-              <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
-                <label className="rk-check">
-                  <input
-                    type="checkbox"
-                    checked={skipInactive}
-                    onChange={(e) => setSkipInactive(e.target.checked)}
-                  />
-                  Skip inactivity
-                </label>
-                <div className="rk-segmented">
-                  {[1, 2, 4, 8].map((sp) => (
-                    <button
-                      key={sp}
-                      type="button"
-                      onClick={() => setSpeed(sp)}
-                      className={speed === sp ? "rk-active" : ""}
-                    >
-                      {sp}x
-                    </button>
-                  ))}
-                </div>
+            <div className="rk-transport-right">
+              <label className="rk-check">
+                <input
+                  type="checkbox"
+                  checked={skipInactive}
+                  onChange={(e) => setSkipInactive(e.target.checked)}
+                />
+                Skip idle time
+              </label>
+              <div className="rk-segmented" role="group" aria-label="Playback speed">
+                {[1, 2, 4, 8].map((sp) => (
+                  <button
+                    key={sp}
+                    type="button"
+                    onClick={() => setSpeed(sp)}
+                    aria-pressed={speed === sp}
+                    className={speed === sp ? "rk-active" : ""}
+                  >
+                    {sp}×
+                  </button>
+                ))}
               </div>
             </div>
           </div>
+
+          <div className="rk-tape">
+            <div className="rk-tape-grid">
+              <div className="rk-tape-labels" aria-hidden="true">
+                {TAPE_LANES.map((l) => (
+                  <div key={l.lane} className="rk-tape-label">
+                    {l.label}
+                  </div>
+                ))}
+              </div>
+              <div
+                className="rk-tape-track"
+                onClick={seekFromPointer}
+                title="Click to jump to that moment"
+              >
+                <div className="rk-tape-played" style={{ width: `${playedPct}%` }} />
+                <div className="rk-tape-ruler" aria-hidden="true">
+                  {marks.map((t) => (
+                    <span
+                      key={t}
+                      style={{
+                        left: `${totalTimeMs > 0 ? (t / totalTimeMs) * 100 : 0}%`,
+                      }}
+                    >
+                      {formatDuration(t)}
+                    </span>
+                  ))}
+                </div>
+                {TAPE_LANES.map((l) => (
+                  <div key={l.lane} className="rk-tape-lane">
+                    {markerPins
+                      .filter((m) => eventLane(m.kind) === l.lane)
+                      .map((m) => (
+                        <i
+                          key={m.id}
+                          className={TICK_CLASS[l.lane]}
+                          style={{ left: `${m.pct}%` }}
+                        />
+                      ))}
+                  </div>
+                ))}
+                <div className="rk-playhead" style={{ left: `${playedPct}%` }} />
+              </div>
+            </div>
+          </div>
+
         </section>
 
-        <aside className="rk-pane-right">
-          {detail ? (
+        <aside className="rk-pane-log" aria-label="Events in this session" ref={logPaneRef}>
+          {session ? (
             <>
-              <div className="rk-card">
-                <div style={{ fontWeight: 600, color: "#fff" }}>
-                  Session Details
+              <dl className="rk-facts">
+                <div>
+                  <dt>Device</dt>
+                  <dd>
+                    {session.deviceType}, {session.viewportW}×{session.viewportH}
+                  </dd>
                 </div>
-                <div className="rk-kv-grid">
-                  <span className="rk-kv-k">Entry:</span>
-                  <span className="rk-kv-v">{detail.session.path}</span>
-                  <span className="rk-kv-k">Last path:</span>
-                  <span className="rk-kv-v">
-                    {detail.session.lastPath || "-"}
-                  </span>
-                  <span className="rk-kv-k">Stage:</span>
-                  <span className="rk-kv-v">{detail.session.furthestStage}</span>
-                  <span className="rk-kv-k">Platform:</span>
-                  <span className="rk-kv-v">
-                    {detail.session.platform} ({detail.session.deviceType})
-                  </span>
-                  <span className="rk-kv-k">Viewport:</span>
-                  <span className="rk-kv-v">
-                    {detail.session.viewportW}×{detail.session.viewportH}
-                  </span>
-                  <span className="rk-kv-k">Locale / Geo:</span>
-                  <span className="rk-kv-v">
-                    {detail.session.locale || "en"} /{" "}
-                    {detail.session.country || "-"}
-                  </span>
-                  <span className="rk-kv-k">Scroll:</span>
-                  <span className="rk-kv-v">{detail.session.maxScrollPct}%</span>
-                  <span className="rk-kv-k">UTM:</span>
-                  <span className="rk-kv-v">
-                    {detail.session.utmCampaign ||
-                      detail.session.utmSource ||
-                      "-"}
-                  </span>
-                  <span className="rk-kv-k">In-App:</span>
-                  <span className="rk-kv-v">
-                    {detail.session.inAppBrowser || "Browser"}
-                  </span>
+                <div>
+                  <dt>Platform</dt>
+                  <dd>{session.inAppBrowser || session.platform}</dd>
                 </div>
-              </div>
-
-              <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-                <div style={{ fontSize: 12, fontWeight: 600, color: "#fff" }}>
-                  Event Timeline ({markerPins.length})
+                <div>
+                  <dt>Locale</dt>
+                  <dd>
+                    {session.locale || "en"}
+                    {session.country ? `, ${session.country}` : ""}
+                  </dd>
                 </div>
-                {markerPins.length === 0 ? (
-                  <div style={{ fontSize: 12, color: "#64748B" }}>
-                    No discrete markers recorded yet.
+                <div>
+                  <dt>Scrolled</dt>
+                  <dd>{session.maxScrollPct}%</dd>
+                </div>
+                <div>
+                  <dt>Got to</dt>
+                  <dd>{humanizeKey(session.furthestStage)}</dd>
+                </div>
+                {session.utmCampaign || session.utmSource ? (
+                  <div>
+                    <dt>Campaign</dt>
+                    <dd>{session.utmCampaign || session.utmSource}</dd>
                   </div>
-                ) : (
-                  <ul
-                    className="rk-list"
-                    style={{ display: "flex", flexDirection: "column", gap: 6 }}
-                  >
-                    {markerPins.map((m) => (
-                      <li key={m.id}>
-                        <button
-                          type="button"
+                ) : null}
+                {session.lastPath &&
+                session.lastPath.split("?")[0] !== session.path.split("?")[0] ? (
+                  <div>
+                    <dt>Left from</dt>
+                    <dd title={session.lastPath}>{session.lastPath}</dd>
+                  </div>
+                ) : null}
+              </dl>
+
+              {markerPins.length === 0 ? (
+                <div className="rk-empty">No clicks or steps were recorded in this session.</div>
+              ) : (
+                <table className="rk-table rk-log">
+                  <thead>
+                    <tr>
+                      <th>Time</th>
+                      <th>Event</th>
+                      <th>Where</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {markerPins.map((m) => {
+                      const lane = eventLane(m.kind);
+                      const isPage =
+                        m.kind === "navigation" || m.kind === "screen_view";
+                      const where = isPage
+                        ? {
+                            text: (m.targetKey || "-").split("?")[0] || "-",
+                            isSelector: false,
+                          }
+                        : m.targetKey
+                          ? prettyTarget(m.targetKey)
+                          : { text: m.sectionKey || "-", isSelector: false };
+                      return (
+                        <tr
+                          key={m.id}
+                          className={m.id === currentMarkerId ? "rk-current" : ""}
                           onClick={() => seekTo(m.offsetMs)}
-                          className="rk-timeline-btn"
                         >
-                          <div className="rk-row-between">
-                            <span
-                              style={{
-                                fontSize: 12,
-                                fontWeight: 600,
-                                color:
-                                  m.kind === "rage_click" ||
-                                  m.kind === "rage_tap"
-                                    ? "#F87171"
-                                    : m.kind === "dead_click"
-                                      ? "#FBBF24"
-                                      : m.kind === "milestone"
-                                        ? "#34D399"
-                                        : m.kind === "navigation" ||
-                                            m.kind === "screen_view"
-                                          ? "#38BDF8"
-                                          : "#E2E8F0",
-                              }}
-                            >
-                              {m.kind}
-                            </span>
-                            <span
-                              className="rk-mono"
-                              style={{ fontSize: 10, color: "#64748B" }}
-                            >
-                              {formatDuration(m.offsetMs)}
-                            </span>
-                          </div>
-                          <div
-                            className="rk-truncate"
-                            style={{
-                              marginTop: 3,
-                              fontSize: 11,
-                              color: "#94A3B8",
-                            }}
+                          <td>{formatDuration(m.offsetMs)}</td>
+                          <td
+                            className={
+                              lane === "rage" ? "rk-rage" : lane === "dead" ? "rk-dead" : ""
+                            }
                           >
-                            {m.targetKey || m.sectionKey || "-"}
-                          </div>
-                        </button>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </div>
+                            {eventLabel(m.kind)}
+                          </td>
+                          <td
+                            className={where.isSelector ? "rk-wrap rk-code" : "rk-wrap"}
+                            title={m.targetKey || undefined}
+                          >
+                            {where.text}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              )}
             </>
           ) : (
-            <div style={{ fontSize: 12, color: "#64748B" }}>
-              Select a session to inspect events.
-            </div>
+            <div className="rk-empty">The events of the selected session list here.</div>
           )}
         </aside>
       </div>

@@ -8,7 +8,7 @@ import React, {
   useState,
 } from "react";
 import { DEFAULT_FUNNEL_STAGES } from "../core";
-import { FlameIcon, PlayCircleIcon, ShieldIcon } from "./icons";
+import { readableOn } from "./helpers";
 import { REPLAY_KIT_UI_CSS } from "./styles";
 
 export interface InternalAdminContextValue {
@@ -36,7 +36,10 @@ export function useReplayAdminContext(): InternalAdminContextValue {
 export interface InternalAdminShellProps {
   children: React.ReactNode;
   title?: string;
+  /** Brand colour for the playhead and the primary button. Defaults to the text colour. */
   accentColor?: string;
+  /** Light by default. */
+  theme?: "light" | "dark";
   apiBasePath?: string;
   replaysHref?: string;
   heatmapsHref?: string;
@@ -59,8 +62,9 @@ const API_KEY_STORAGE = "rk_internal_api_key_v1";
 
 export function InternalAdminShell({
   children,
-  title = "Internal Analytics",
-  accentColor = "#5B34E6",
+  title = "Internal analytics",
+  accentColor,
+  theme = "light",
   apiBasePath = "/api/internal",
   replaysHref = "/internal/replays",
   heatmapsHref = "/internal/heatmaps",
@@ -176,82 +180,77 @@ export function InternalAdminShell({
       <style data-replay-kit-ui="1">{REPLAY_KIT_UI_CSS}</style>
       <div
         className="rk-root"
+        data-rk-theme={theme}
         style={
-          {
-            "--rk-accent": accentColor,
-            "--rk-accent-hover": accentColor,
-          } as React.CSSProperties
+          accentColor
+            ? ({
+                "--rk-accent": accentColor,
+                "--rk-on-accent": readableOn(accentColor) ?? "#FFFFFF",
+              } as React.CSSProperties)
+            : undefined
         }
       >
         <header className="rk-header">
           <div className="rk-header-left">
-            <div className="rk-brand">
-              <span className="rk-brand-icon">
-                <ShieldIcon size={15} />
-              </span>
-              <span>{title}</span>
-            </div>
-            <nav className="rk-nav">
+            <div className="rk-brand">{title}</div>
+            <nav className="rk-nav" aria-label="Analytics views">
               <a
                 href={replaysHref}
+                aria-current={activePath.startsWith(replaysHref) ? "page" : undefined}
                 className={`rk-nav-link${
                   activePath.startsWith(replaysHref) ? " rk-active" : ""
                 }`}
               >
-                <PlayCircleIcon size={15} />
-                Session Replays
+                Replays
               </a>
               <a
                 href={heatmapsHref}
+                aria-current={activePath.startsWith(heatmapsHref) ? "page" : undefined}
                 className={`rk-nav-link${
                   activePath.startsWith(heatmapsHref) ? " rk-active" : ""
                 }`}
               >
-                <FlameIcon size={15} />
                 Heatmaps
               </a>
             </nav>
           </div>
-          <div className="rk-header-right">
-            {userEmail ? <span>{userEmail}</span> : null}
-            {storedKey ? (
-              <button
-                type="button"
-                className="rk-btn"
-                onClick={handleClearKey}
-              >
-                Lock Key
-              </button>
-            ) : null}
-            {onSignOut ? (
-              <button type="button" className="rk-btn" onClick={onSignOut}>
-                Sign out
-              </button>
-            ) : null}
-          </div>
+          {userEmail || storedKey || onSignOut ? (
+            <div className="rk-header-right">
+              {userEmail ? <span>{userEmail}</span> : null}
+              {storedKey ? (
+                <button type="button" className="rk-btn" onClick={handleClearKey}>
+                  Forget key
+                </button>
+              ) : null}
+              {onSignOut ? (
+                <button type="button" className="rk-btn" onClick={onSignOut}>
+                  Sign out
+                </button>
+              ) : null}
+            </div>
+          ) : null}
         </header>
 
         {!isUnlocked ? (
           unauthenticatedFallback ?? (
             <div className="rk-auth-gate">
-              <form className="rk-auth-card" onSubmit={handleSaveKey}>
-                <h1 style={{ margin: 0, fontSize: 18, color: "#fff" }}>
-                  Internal access required
-                </h1>
-                <p style={{ margin: 0, fontSize: 13, color: "#94A3B8" }}>
-                  Enter your internal API key to inspect anonymous session
-                  replays and heatmaps.
+              <form className="rk-auth-form" onSubmit={handleSaveKey}>
+                <h1>Enter the internal key</h1>
+                <p>
+                  Replays and heatmaps are anonymous, but they stay behind your
+                  internal API key.
                 </p>
                 <input
                   type="password"
                   value={keyInput}
                   onChange={(e) => setKeyInput(e.target.value)}
-                  placeholder="INTERNAL_REPLAYS_MCP_KEY"
+                  placeholder="Internal API key"
+                  aria-label="Internal API key"
                   className="rk-input"
                   autoComplete="off"
                 />
                 <button type="submit" className="rk-btn rk-btn-primary">
-                  Unlock Dashboard
+                  Open dashboards
                 </button>
               </form>
             </div>
