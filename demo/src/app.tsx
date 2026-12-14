@@ -27,6 +27,9 @@ function getBaseDirectoryUrl(): string {
   return `${origin}${dir}`;
 }
 
+/** `?bare` hides the demo bar so captures show only what a host app would embed. */
+const BARE = new URLSearchParams(window.location.search).has("bare");
+
 function readTabFromHash(): DemoTab {
   const hash = window.location.hash.toLowerCase();
   if (hash.startsWith("#heatmaps")) return "heatmaps";
@@ -121,81 +124,78 @@ function DemoApp() {
     setDashboardNonce((n) => n + 1);
   }, []);
 
+  const onDashboards = tab !== "sandbox";
+
   return (
     <div className="demo-shell">
-      <header className="demo-bar">
-        <div className="demo-bar-left">
-          <span className="demo-title">replay-kit</span>
-          <span className="demo-subtitle">Client-only demo</span>
+      <header className="demo-bar" hidden={BARE}>
+        <div className="demo-id">
+          <span className="demo-wordmark">replay-kit</span>
+          <span className="demo-kind">demo, runs entirely in this tab</span>
         </div>
 
-        <nav className="demo-tabs" aria-label="Demo views">
-          <button
-            type="button"
-            className={tab === "sandbox" ? "demo-tab demo-tab-active" : "demo-tab"}
-            onClick={() => void switchTab("sandbox")}
-          >
-            Sample page
-          </button>
-          <button
-            type="button"
-            className={tab === "replays" ? "demo-tab demo-tab-active" : "demo-tab"}
-            onClick={() => void switchTab("replays")}
-          >
-            Session replays
-          </button>
-          <button
-            type="button"
-            className={tab === "heatmaps" ? "demo-tab demo-tab-active" : "demo-tab"}
-            onClick={() => void switchTab("heatmaps")}
-          >
-            Heatmaps
-          </button>
-        </nav>
+        <ol className="demo-steps" aria-label="Demo steps">
+          <li>
+            <button
+              type="button"
+              className="demo-step"
+              aria-current={!onDashboards ? "step" : undefined}
+              onClick={() => void switchTab("sandbox")}
+            >
+              1. Use the sample site
+            </button>
+          </li>
+          <li>
+            <button
+              type="button"
+              className="demo-step"
+              aria-current={onDashboards ? "step" : undefined}
+              onClick={() => void switchTab("replays", true)}
+            >
+              2. See what was recorded
+            </button>
+          </li>
+        </ol>
 
-        <div className="demo-bar-right">
-          <span className="demo-stat">
-            {stats.sessions} sessions, {stats.events} events
+        <div className="demo-meta">
+          <span>
+            {stats.sessions} {stats.sessions === 1 ? "session" : "sessions"} stored
           </span>
-          <button
-            type="button"
-            className="demo-reset-btn"
-            onClick={handleReset}
-          >
-            Reset
+          <button type="button" className="demo-reset" onClick={handleReset}>
+            Start over
           </button>
         </div>
       </header>
 
-      {tab === "sandbox" ? (
-        <div className="demo-sandbox-stage">
-          <div className="demo-banner">
+      {!onDashboards ? (
+        <div className="demo-site">
+          <div className="demo-brief">
             <p>
-              Interact with this sample product page. Real <code>replay-kit/web</code>{" "}
-              code records DOM snapshots, clicks, dead clicks, rage clicks, and scroll
-              depth straight into an in-browser store.
+              <strong>Cairn Topo is a made-up shop.</strong> Everything you do on
+              it is recorded by <code>replay-kit/web</code> into this tab’s
+              memory. Click a “GPX v2” tag (it does nothing: a dead click), or
+              hammer “Apply code” with a wrong code (a rage click).
             </p>
             <button
               type="button"
-              className="demo-inspect-btn"
+              className="demo-go"
               onClick={() => void switchTab("replays", true)}
             >
-              Inspect recording
+              Watch my session
             </button>
           </div>
           <iframe
             key={sandboxKey}
             ref={iframeRef}
-            src="./sandbox.html"
-            title="Cairn Topo sample page recorded by replay-kit/web"
-            className="demo-sandbox-iframe"
+            src="./plans.html"
+            title="Cairn Topo sample site, recorded by replay-kit"
+            className="demo-site-frame"
           />
         </div>
       ) : (
-        <div className="demo-dashboard-stage">
+        <div className="demo-dash">
           <InternalAdminShell
-            title="Cairn Topo Analytics"
-            accentColor="#1D5B41"
+            title="Cairn Topo internal"
             apiBasePath="/__demo_api/internal"
             replaysHref="#replays"
             heatmapsHref="#heatmaps"
@@ -211,7 +211,6 @@ function DemoApp() {
                 trackedPaths={DEMO_TRACKED_PATHS}
                 funnelStages={DEMO_FUNNEL_STAGES}
                 initialSessionId={selectedSessionId}
-                accentColor="#1D5B41"
               />
             ) : (
               <HeatmapDashboard

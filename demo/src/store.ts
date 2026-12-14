@@ -24,7 +24,7 @@ export const DEMO_FUNNEL_STAGES = [
   "paid",
 ] as const;
 
-export const DEMO_TRACKED_PATHS = ["/sandbox.html"] as const;
+export const DEMO_TRACKED_PATHS = ["/plans.html"] as const;
 
 export interface StoredReplayChunk {
   seq: number;
@@ -321,7 +321,7 @@ export class DemoReplayStore {
     }
     const batch = parsed.data;
     const rec = this.upsertSessionFromMeta(batch);
-    const nowIso = new Date().toISOString();
+    const nowMs = Date.now();
     for (const ev of batch.events) {
       rec.markers.push({
         id: makeId("mk"),
@@ -334,7 +334,12 @@ export class DemoReplayStore {
         pageY: ev.pageY ?? null,
         scrollPct: ev.scrollPct ?? null,
         dwellMs: ev.dwellMs ?? null,
-        createdAt: nowIso,
+        // Same rule as the real server: date each event by its own time in the session.
+        createdAt: new Date(
+          typeof ev.tMs === "number"
+            ? nowMs - Math.max(0, batch.durationMs - Math.min(ev.tMs, batch.durationMs))
+            : nowMs
+        ).toISOString(),
       });
     }
     this.emit();
