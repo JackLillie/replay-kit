@@ -61,6 +61,8 @@ export function HeatmapDashboard(props: HeatmapDashboardProps) {
   const abortRef = useRef<AbortController | null>(null);
   const reqIdRef = useRef(0);
   const loadTimerRef = useRef<number | undefined>(undefined);
+  // False while the page preview is loading, so nothing is measured against a blank frame.
+  const previewReadyRef = useRef(false);
   const iframeDocHeightRef = useRef(iframeDocHeight);
   iframeDocHeightRef.current = iframeDocHeight;
   const getAuthHeadersRef = useRef(ctx.getAuthHeaders);
@@ -95,6 +97,7 @@ export function HeatmapDashboard(props: HeatmapDashboardProps) {
   // Reset iframe height baseline when switching path or viewport preset.
   useEffect(() => {
     setIframeDocHeight(preset.height);
+    previewReadyRef.current = false;
     if (loadTimerRef.current !== undefined) {
       window.clearTimeout(loadTimerRef.current);
       loadTimerRef.current = undefined;
@@ -193,6 +196,11 @@ export function HeatmapDashboard(props: HeatmapDashboardProps) {
     const drawCtx = canvas.getContext("2d");
     if (!drawCtx) return;
     drawCtx.clearRect(0, 0, width, height);
+    if (doc && !previewReadyRef.current) {
+      // The preview has not finished loading: its elements are not there to place clicks on yet.
+      setOffPage((prev) => (prev === 0 ? prev : 0));
+      return;
+    }
 
     // Memoize selector lookups & bounding rects per redraw to avoid 2000x DOM reflows.
     const rectCache = new Map<
@@ -528,6 +536,7 @@ export function HeatmapDashboard(props: HeatmapDashboardProps) {
                     }
                     loadTimerRef.current = window.setTimeout(() => {
                       loadTimerRef.current = undefined;
+                      previewReadyRef.current = true;
                       if (mountedRef.current) drawHeatmapCanvasRef.current();
                     }, 450);
                   }}
