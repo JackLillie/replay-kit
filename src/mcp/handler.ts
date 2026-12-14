@@ -18,17 +18,27 @@ const SUPPORTED_PROTOCOL_VERSIONS = new Set([
   "2024-11-05",
   "2025-06-18",
 ]);
+const MAX_MCP_REQUEST_BYTES = 256 * 1024;
+const MAX_JSONRPC_BATCH_SIZE = 20;
+const DEFAULT_MAX_RESPONSE_BYTES = 64 * 1024;
 
 const MCP_HEADERS: Record<string, string> = {
   "X-Robots-Tag": "noindex, nofollow",
   "Cache-Control": "private, no-store",
+  "X-Content-Type-Options": "nosniff",
   "MCP-Protocol-Version": PROTOCOL_VERSION,
 };
+
+const STRICT_FUNNEL_SCHEMA = funnelOverviewQuerySchema.strict();
+const STRICT_HEATMAP_SCHEMA = heatmapQuerySchema.strict();
+const STRICT_REPLAY_LIST_SCHEMA = replayListQuerySchema.strict();
 
 export interface McpHandlerOptions {
   serverName?: string;
   serverVersion?: string;
   instructions?: string;
+  /** Maximum byte size of a single tool response payload (default 64KB). */
+  maxResponseBytes?: number;
   onError?: (error: unknown) => void;
 }
 
@@ -37,6 +47,68 @@ interface JsonRpcRequest {
   id?: string | number | null;
   method?: string;
   params?: Record<string, unknown>;
+}
+
+function isPlainObject(val: unknown): val is Record<string, unknown> {
+  return Boolean(val) && typeof val === "object" && !Array.isArray(val);
+}
+
+function sanitizeLabel(raw: string, maxLen = 64): string {
+  return raw.replace(/[\x00-\x1f\x7f]/g, "").slice(0, maxLen);
+}
+
+function formatSafeIssues(
+  issues: ReadonlyArray<{ path?: PropertyKey[]; message?: string }>
+): Array<{ path: string; message: string }> {
+  return issues.slice(0, 5).map((iss) => ({
+    path: Array.isArray(iss.path) ? iss.path.map(String).join(".") : "",
+    message: typeof iss.message === "string" ? iss.message.slice(0, 160) : "Invalid value",
+  }));
+}
+
+function safeOnError(options: McpHandlerOptions, err: unknown): void {
+  try {
+    options.onError?.(err);
+  } catch {
+    // Never let an error logger break JSON-RPC error responses
+  }
+}
+
+async function readBoundedMcpBody(
+  request: Request,
+  maxBytes: number
+): Promise<Buffer | null> {
+  const cl = request.headers.get("content-length");
+  if (cl !== null) {
+    const declared = Number(cl);
+    if (Number.isFinite(declared) && declared > maxBytes) return null;
+  }
+  const stream = request.body;
+  if (!stream) {
+    const ab = await request.arrayBuffer();
+    if (ab.byteLength > maxBytes) return null;
+    return Buffer.from(ab);
+  }
+  const reader = stream.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value) {
+        total += value.byteLength;
+        if (total > maxBytes) {
+          await reader.cancel().catch(() => {});
+          return null;
+        }
+        chunks.push(value);
+      }
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return Buffer.concat(chunks, total);
 }
 
 function buildToolDefinitions(service: ReplayService) {
@@ -200,9 +272,35 @@ function buildDefaultInstructions(service: ReplayService): string {
   );
 }
 
-function jsonToolText(payload: unknown, isError = false) {
+function jsonToolText(
+  payload: unknown,
+  isError = false,
+  maxResponseBytes = DEFAULT_MAX_RESPONSE_BYTES
+) {
+  const limit = Math.max(1024, Math.min(512 * 1024, maxResponseBytes));
+  let text = JSON.stringify(payload, null, 2);
+  if (Buffer.byteLength(text, "utf8") > limit) {
+    text = JSON.stringify(payload);
+  }
+  if (Buffer.byteLength(text, "utf8") > limit) {
+    let previewLen = Math.max(64, Math.floor((limit - 220) / 2));
+    let truncatedWrapper = "";
+    while (previewLen >= 0) {
+      truncatedWrapper = JSON.stringify({
+        truncated: true,
+        maxBytes: limit,
+        note: "Response exceeded maximum MCP tool output size. Narrow filters (days, path, limit) to see full results.",
+        preview: text.slice(0, previewLen),
+      });
+      if (Buffer.byteLength(truncatedWrapper, "utf8") <= limit || previewLen === 0) {
+        break;
+      }
+      previewLen = Math.floor(previewLen / 2);
+    }
+    text = truncatedWrapper;
+  }
   return {
-    content: [{ type: "text", text: JSON.stringify(payload, null, 2) }],
+    content: [{ type: "text", text }],
     ...(isError ? { isError: true } : {}),
   };
 }
@@ -216,7 +314,7 @@ export async function handleMcpJsonRpcMessage(
   raw: unknown,
   options: McpHandlerOptions = {}
 ): Promise<Record<string, unknown> | null> {
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+  if (!isPlainObject(raw)) {
     return {
       jsonrpc: "2.0",
       id: null,
@@ -225,7 +323,23 @@ export async function handleMcpJsonRpcMessage(
   }
 
   const msg = raw as JsonRpcRequest;
-  const hasId = Object.prototype.hasOwnProperty.call(msg, "id") && msg.id !== undefined;
+  const hasId =
+    Object.prototype.hasOwnProperty.call(msg, "id") && msg.id !== undefined;
+  if (
+    hasId &&
+    msg.id !== null &&
+    typeof msg.id !== "string" &&
+    !(typeof msg.id === "number" && Number.isFinite(msg.id))
+  ) {
+    return {
+      jsonrpc: "2.0",
+      id: null,
+      error: {
+        code: -32600,
+        message: "Invalid Request: id must be a string, number, or null.",
+      },
+    };
+  }
   const id = hasId ? (msg.id ?? null) : null;
   const method = typeof msg.method === "string" ? msg.method : "";
 
@@ -233,7 +347,10 @@ export async function handleMcpJsonRpcMessage(
     return {
       jsonrpc: "2.0",
       id,
-      error: { code: -32600, message: "Invalid Request: expected jsonrpc 2.0 and method." },
+      error: {
+        code: -32600,
+        message: "Invalid Request: expected jsonrpc 2.0 and method.",
+      },
     };
   }
 
@@ -242,8 +359,15 @@ export async function handleMcpJsonRpcMessage(
     return null;
   }
 
-  const params =
-    msg.params && typeof msg.params === "object" ? msg.params : {};
+  if (msg.params !== undefined && !isPlainObject(msg.params)) {
+    return {
+      jsonrpc: "2.0",
+      id,
+      error: { code: -32602, message: "Invalid params: expected an object." },
+    };
+  }
+  const params = msg.params ?? {};
+  const maxBytes = options.maxResponseBytes ?? DEFAULT_MAX_RESPONSE_BYTES;
 
   switch (method) {
     case "initialize": {
@@ -292,69 +416,108 @@ export async function handleMcpJsonRpcMessage(
 
     case "tools/call": {
       const toolName = typeof params.name === "string" ? params.name : "";
-      const args =
-        params.arguments && typeof params.arguments === "object"
-          ? (params.arguments as Record<string, unknown>)
-          : {};
+      if (!toolName) {
+        return {
+          jsonrpc: "2.0",
+          id,
+          error: { code: -32602, message: "Invalid params: missing tool name." },
+        };
+      }
+      if (params.arguments !== undefined && !isPlainObject(params.arguments)) {
+        return {
+          jsonrpc: "2.0",
+          id,
+          error: {
+            code: -32602,
+            message: "Invalid params: tool arguments must be an object.",
+          },
+        };
+      }
+      const args = (params.arguments as Record<string, unknown> | undefined) ?? {};
 
       try {
         if (toolName === "funnel_overview") {
-          const parsed = funnelOverviewQuerySchema.safeParse(args);
+          const parsed = STRICT_FUNNEL_SCHEMA.safeParse(args);
           if (!parsed.success) {
             return {
               jsonrpc: "2.0",
               id,
               result: jsonToolText(
-                { error: "Invalid arguments", issues: parsed.error.issues },
-                true
+                {
+                  error: "Invalid arguments",
+                  issues: formatSafeIssues(parsed.error.issues),
+                },
+                true,
+                maxBytes
               ),
             };
           }
           const data = await service.getFunnelOverview(parsed.data);
-          return { jsonrpc: "2.0", id, result: jsonToolText(data) };
+          return { jsonrpc: "2.0", id, result: jsonToolText(data, false, maxBytes) };
         }
 
         if (toolName === "heatmap_summary") {
-          const parsed = heatmapQuerySchema.safeParse(args);
+          const parsed = STRICT_HEATMAP_SCHEMA.safeParse(args);
           if (!parsed.success) {
             return {
               jsonrpc: "2.0",
               id,
               result: jsonToolText(
-                { error: "Invalid arguments", issues: parsed.error.issues },
-                true
+                {
+                  error: "Invalid arguments",
+                  issues: formatSafeIssues(parsed.error.issues),
+                },
+                true,
+                maxBytes
               ),
             };
           }
           const data = await service.getMcpHeatmapSummary(parsed.data);
-          return { jsonrpc: "2.0", id, result: jsonToolText(data) };
+          return { jsonrpc: "2.0", id, result: jsonToolText(data, false, maxBytes) };
         }
 
         if (toolName === "list_replays") {
-          const parsed = replayListQuerySchema.safeParse(args);
+          const parsed = STRICT_REPLAY_LIST_SCHEMA.safeParse(args);
           if (!parsed.success) {
             return {
               jsonrpc: "2.0",
               id,
               result: jsonToolText(
-                { error: "Invalid arguments", issues: parsed.error.issues },
-                true
+                {
+                  error: "Invalid arguments",
+                  issues: formatSafeIssues(parsed.error.issues),
+                },
+                true,
+                maxBytes
               ),
             };
           }
           const data = await service.listMcpReplays(parsed.data);
-          return { jsonrpc: "2.0", id, result: jsonToolText(data) };
+          return { jsonrpc: "2.0", id, result: jsonToolText(data, false, maxBytes) };
         }
 
         if (toolName === "inspect_replay") {
+          const unknownKeys = Object.keys(args).filter((k) => k !== "sessionId");
           const parsedId = replaySessionIdSchema.safeParse(args.sessionId);
-          if (!parsedId.success) {
+          if (!parsedId.success || unknownKeys.length > 0) {
             return {
               jsonrpc: "2.0",
               id,
               result: jsonToolText(
-                { error: "Invalid sessionId", issues: parsedId.error.issues },
-                true
+                {
+                  error: "Invalid sessionId or unexpected arguments",
+                  issues: [
+                    ...(parsedId.success
+                      ? []
+                      : formatSafeIssues(parsedId.error.issues)),
+                    ...unknownKeys.slice(0, 5).map((k) => ({
+                      path: sanitizeLabel(k),
+                      message: "Unrecognized key",
+                    })),
+                  ],
+                },
+                true,
+                maxBytes
               ),
             };
           }
@@ -363,22 +526,29 @@ export async function handleMcpJsonRpcMessage(
             return {
               jsonrpc: "2.0",
               id,
-              result: jsonToolText({
-                error: "Session replay not found or expired.",
-                sessionId: parsedId.data,
-              }),
+              result: jsonToolText(
+                {
+                  error: "Session replay not found or expired.",
+                  sessionId: parsedId.data,
+                },
+                true,
+                maxBytes
+              ),
             };
           }
-          return { jsonrpc: "2.0", id, result: jsonToolText(data) };
+          return { jsonrpc: "2.0", id, result: jsonToolText(data, false, maxBytes) };
         }
 
         return {
           jsonrpc: "2.0",
           id,
-          error: { code: -32601, message: `Unknown tool: ${toolName}` },
+          error: {
+            code: -32601,
+            message: `Unknown tool: ${sanitizeLabel(toolName)}`,
+          },
         };
       } catch (err) {
-        options.onError?.(err);
+        safeOnError(options, err);
         return {
           jsonrpc: "2.0",
           id,
@@ -391,7 +561,10 @@ export async function handleMcpJsonRpcMessage(
       return {
         jsonrpc: "2.0",
         id,
-        error: { code: -32601, message: `Method not found: ${method}` },
+        error: {
+          code: -32601,
+          message: `Method not found: ${sanitizeLabel(method)}`,
+        },
       };
   }
 }
@@ -409,6 +582,19 @@ async function dispatchPayload(
           jsonrpc: "2.0",
           id: null,
           error: { code: -32600, message: "Empty batch request." },
+        },
+      };
+    }
+    if (body.length > MAX_JSONRPC_BATCH_SIZE) {
+      return {
+        status: 400,
+        body: {
+          jsonrpc: "2.0",
+          id: null,
+          error: {
+            code: -32600,
+            message: `Batch request exceeds maximum size of ${MAX_JSONRPC_BATCH_SIZE}.`,
+          },
         },
       };
     }
@@ -437,36 +623,87 @@ export function createNextMcpHandler(
 ) {
   return {
     async POST(request: Request): Promise<Response> {
-      const authCheck = service.verifyMcpKey(request.headers);
-      if (!authCheck.ok) {
-        return new Response(
-          JSON.stringify({
-            jsonrpc: "2.0",
-            error: { code: -32001, message: authCheck.reason },
-            id: null,
-          }),
-          {
-            status: authCheck.status,
-            headers: {
-              "Content-Type": "application/json; charset=utf-8",
-              ...MCP_HEADERS,
-            },
-          }
-        );
-      }
-
-      let body: unknown;
       try {
-        body = await request.json();
-      } catch {
+        const authCheck = service.verifyMcpKey(request.headers);
+        if (!authCheck.ok) {
+          return new Response(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              error: { code: -32001, message: authCheck.reason },
+              id: null,
+            }),
+            {
+              status: authCheck.status,
+              headers: {
+                "Content-Type": "application/json; charset=utf-8",
+                ...MCP_HEADERS,
+              },
+            }
+          );
+        }
+
+        const rawBuf = await readBoundedMcpBody(request, MAX_MCP_REQUEST_BYTES);
+        if (!rawBuf) {
+          return new Response(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              error: { code: -32600, message: "Request body exceeds size limit." },
+              id: null,
+            }),
+            {
+              status: 413,
+              headers: {
+                "Content-Type": "application/json; charset=utf-8",
+                ...MCP_HEADERS,
+              },
+            }
+          );
+        }
+
+        let body: unknown;
+        try {
+          body = JSON.parse(rawBuf.toString("utf8"));
+        } catch {
+          return new Response(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              error: { code: -32700, message: "Parse error: invalid JSON." },
+              id: null,
+            }),
+            {
+              status: 400,
+              headers: {
+                "Content-Type": "application/json; charset=utf-8",
+                ...MCP_HEADERS,
+              },
+            }
+          );
+        }
+
+        const result = await dispatchPayload(service, body, options);
+        if (result.body === null) {
+          return new Response(null, {
+            status: result.status,
+            headers: MCP_HEADERS,
+          });
+        }
+        return new Response(JSON.stringify(result.body), {
+          status: result.status,
+          headers: {
+            "Content-Type": "application/json; charset=utf-8",
+            ...MCP_HEADERS,
+          },
+        });
+      } catch (err) {
+        safeOnError(options, err);
         return new Response(
           JSON.stringify({
             jsonrpc: "2.0",
-            error: { code: -32700, message: "Parse error: invalid JSON." },
+            error: { code: -32603, message: "Internal server error." },
             id: null,
           }),
           {
-            status: 400,
+            status: 500,
             headers: {
               "Content-Type": "application/json; charset=utf-8",
               ...MCP_HEADERS,
@@ -474,18 +711,6 @@ export function createNextMcpHandler(
           }
         );
       }
-
-      const result = await dispatchPayload(service, body, options);
-      if (result.body === null) {
-        return new Response(null, { status: result.status, headers: MCP_HEADERS });
-      }
-      return new Response(JSON.stringify(result.body), {
-        status: result.status,
-        headers: {
-          "Content-Type": "application/json; charset=utf-8",
-          ...MCP_HEADERS,
-        },
-      });
     },
 
     async GET(request: Request): Promise<Response> {
@@ -547,37 +772,73 @@ export function createExpressMcpHandler(
       req: ExpressLikeRequest,
       res: ExpressLikeResponse
     ): Promise<void> {
-      applyHeaders(res);
-      const authCheck = service.verifyMcpKey(req.headers);
-      if (!authCheck.ok) {
-        res.status(authCheck.status).json({
-          jsonrpc: "2.0",
-          error: { code: -32001, message: authCheck.reason },
-          id: null,
-        });
-        return;
-      }
-
-      let body: unknown = req.body;
-      if (typeof body === "string") {
-        try {
-          body = JSON.parse(body);
-        } catch {
-          res.status(400).json({
+      try {
+        applyHeaders(res);
+        const authCheck = service.verifyMcpKey(req.headers);
+        if (!authCheck.ok) {
+          res.status(authCheck.status).json({
             jsonrpc: "2.0",
-            error: { code: -32700, message: "Parse error: invalid JSON." },
+            error: { code: -32001, message: authCheck.reason },
             id: null,
           });
           return;
         }
-      }
 
-      const result = await dispatchPayload(service, body, options);
-      if (result.body === null) {
-        res.status(result.status).end();
-        return;
+        let body: unknown = req.body;
+        if (Buffer.isBuffer(body) || body instanceof Uint8Array) {
+          if (body.byteLength > MAX_MCP_REQUEST_BYTES) {
+            res.status(413).json({
+              jsonrpc: "2.0",
+              error: { code: -32600, message: "Request body exceeds size limit." },
+              id: null,
+            });
+            return;
+          }
+          try {
+            body = JSON.parse(Buffer.from(body).toString("utf8"));
+          } catch {
+            res.status(400).json({
+              jsonrpc: "2.0",
+              error: { code: -32700, message: "Parse error: invalid JSON." },
+              id: null,
+            });
+            return;
+          }
+        } else if (typeof body === "string") {
+          if (Buffer.byteLength(body, "utf8") > MAX_MCP_REQUEST_BYTES) {
+            res.status(413).json({
+              jsonrpc: "2.0",
+              error: { code: -32600, message: "Request body exceeds size limit." },
+              id: null,
+            });
+            return;
+          }
+          try {
+            body = JSON.parse(body);
+          } catch {
+            res.status(400).json({
+              jsonrpc: "2.0",
+              error: { code: -32700, message: "Parse error: invalid JSON." },
+              id: null,
+            });
+            return;
+          }
+        }
+
+        const result = await dispatchPayload(service, body, options);
+        if (result.body === null) {
+          res.status(result.status).end();
+          return;
+        }
+        res.status(result.status).json(result.body);
+      } catch (err) {
+        safeOnError(options, err);
+        res.status(500).json({
+          jsonrpc: "2.0",
+          error: { code: -32603, message: "Internal server error." },
+          id: null,
+        });
       }
-      res.status(result.status).json(result.body);
     },
 
     get(req: ExpressLikeRequest, res: ExpressLikeResponse): void {
