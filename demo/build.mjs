@@ -60,7 +60,9 @@ const INDEX_HTML = `<!doctype html>
         gap: 6px 24px; padding: 8px 16px; background: #14181C; color: #FFFFFF; flex-shrink: 0;
       }
       .demo-bar[hidden] { display: none; }
-      .demo-bare { border: 1px solid #C8CED4; }
+      /* Capture mode (?bare): the dashboard alone on a flat mat, so it stands off a white page. */
+      .demo-bare { padding: 10px; background: #E2E6EA; }
+      .demo-bare .demo-dash { border: 1px solid #B9C0C7; background: #FFFFFF; }
       .demo-id { display: flex; align-items: baseline; gap: 10px; }
       .demo-wordmark { font-size: 19px; font-weight: 750; font-stretch: 78%; letter-spacing: 0.005em; }
       .demo-kind { color: #B9C0C7; font-size: 13px; }

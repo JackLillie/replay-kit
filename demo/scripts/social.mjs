@@ -27,7 +27,8 @@ const font = fs.readFileSync(path.join(REPO, "demo/fonts/archivo-latin-variable.
 const { server, origin } = await serve();
 const browser = await launch();
 try {
-  // 1. A real crop of the heatmap: the checkout form, from its heading to the problem button.
+  // 1. A real crop of the heatmap: the promo code and email fields, with the problem button between.
+  //    The sample shop's own heading and price stay out, so nobody reads them as replay-kit's.
   const shotCtx = await browser.newContext({ viewport: { width: 1280, height: 900 }, deviceScaleFactor: 2, userAgent: UA_DESKTOP });
   const shot = await shotCtx.newPage();
   await shot.goto(`${origin}/index.html?bare#heatmaps`); await shot.reload(); await sleep(2500);
@@ -39,20 +40,26 @@ try {
     const fr = frame.getBoundingClientRect();
     const scale = fr.width / frame.offsetWidth;
     const btn = doc.querySelector('[data-track-id="apply-promo"]');
-    // The heading of the block the button sits in.
-    let head = null;
-    for (let n = btn.parentElement; n && !head; n = n.parentElement) head = n.querySelector("h2, h3");
-    const top = head.getBoundingClientRect().top - 16;
-    const bottom = btn.getBoundingClientRect().bottom + 18;
+    const code = doc.querySelector('[data-track-id="promo-input"]');
+    const email = doc.querySelector('[data-track-id="email-input"]');
+    const labelOf = (field) => doc.querySelector(`label[for="${field.id}"]`) ?? field;
+    const top = labelOf(code).getBoundingClientRect().top - 14;
+    const bottom = email.getBoundingClientRect().bottom + 16;
     // What the two problem elements are called on the page itself.
     const names = keys.map((k) => { try { return doc.querySelector(k)?.textContent.trim() || null; } catch { return null; } });
-    return { clip: { x: fr.left + 1, y: fr.top + top * scale, width: fr.width - 2, height: (bottom - top) * scale }, names };
+    // The same numbers the dashboard prints beside the page.
+    const row = document.querySelector(".rk-pane-side .rk-table tbody tr");
+    const cells = row ? [...row.querySelectorAll("td")].map((td) => td.textContent.trim()) : [];
+    return { clip: { x: fr.left + 1, y: fr.top + top * scale, width: fr.width - 2, height: (bottom - top) * scale }, names, cells };
   }, [rage?.key ?? "", dead?.key ?? ""]);
+  console.log("top row beside the heatmap:", JSON.stringify(found.cells));
+  const m = /^(\d+)\s*(?:(\d+) rage)?/.exec(found.cells[1] ?? "");
+  const caption = m ? `Heatmap, phone visitors: ${m[1]} clicks on “${found.names[0] ?? "Apply code"}”${m[2] ? `, ${m[2]} rage` : ""}` : "Heatmap of the same form, phone visitors";
   const clip = found.clip;
   const crop = (await shot.screenshot({ clip })).toString("base64");
   await shotCtx.close();
   const CROP_W = 400, CROP_H = Math.round((CROP_W * clip.height) / clip.width);
-  const note = (m, name) => `${name ? `“${name}”, ` : ""}${fmt(m.sec)}`;
+  const note = (m, name) => `${name ? `on “${name}”, ` : ""}${fmt(m.sec)}`;
 
   // 2. The card.
   const html = `<!doctype html><html><head><meta charset="utf-8"><style>
@@ -63,11 +70,14 @@ body { width: 1280px; height: 640px; background: #E9ECEF; color: #14181C; font-f
 h1 { font-size: 124px; line-height: 0.95; font-weight: 800; font-stretch: 70%; letter-spacing: -0.012em; }
 .line { margin-top: 14px; font-size: 42px; line-height: 1.1; font-weight: 600; letter-spacing: -0.005em; }
 .sub { margin-top: 12px; font-size: 28px; line-height: 1.22; color: #2A3138; font-weight: 450; }
-.crop { position: absolute; right: 56px; top: 40px; width: ${CROP_W + 2}px; height: ${CROP_H + 2}px; border: 1px solid #B9C0C7; overflow: hidden; background: #fff; }
+.side { position: absolute; right: 56px; top: 38px; width: ${CROP_W + 2}px; }
+.cap { font-size: 21px; line-height: 1.24; font-weight: 520; color: #2A3138; margin-bottom: 10px; }
+.crop { width: ${CROP_W + 2}px; height: ${CROP_H + 2}px; border: 1px solid #B9C0C7; overflow: hidden; background: #fff; }
 .crop img { display: block; width: ${CROP_W}px; height: ${CROP_H}px; }
 .tape { position: absolute; left: 56px; right: 56px; bottom: 40px; background: #fff; border: 1px solid #B9C0C7; padding: 12px 28px 16px 24px; }
 .grid { display: grid; grid-template-columns: 200px 1fr; }
-.labels { padding-top: 38px; }
+.labels { padding-top: 0; }
+.labels .what { height: 38px; display: flex; align-items: flex-start; padding-top: 6px; font-size: 21px; color: #77818B; }
 .label { height: 46px; display: flex; align-items: center; font-size: 28px; font-weight: 480; }
 .track { position: relative; }
 .ruler { position: relative; height: 38px; font-size: 21px; color: #77818B; font-variant-numeric: tabular-nums; }
@@ -88,9 +98,12 @@ h1 { font-size: 124px; line-height: 0.95; font-weight: 800; font-stretch: 70%; l
   <p class="line">Session replays and heatmaps in your own Postgres.</p>
   <p class="sub">No third-party script.<br>Your AI editor reads the visits over MCP.</p>
 </div>
-<div class="crop"><img src="data:image/png;base64,${crop}" alt=""></div>
+<div class="side">
+  <p class="cap">${caption}</p>
+  <div class="crop"><img src="data:image/png;base64,${crop}" alt=""></div>
+</div>
 <div class="tape"><div class="grid">
-  <div class="labels">${LANES.map(([, l]) => `<div class="label">${l}</div>`).join("")}</div>
+  <div class="labels"><div class="what">One recorded visit</div>${LANES.map(([, l]) => `<div class="label">${l}</div>`).join("")}</div>
   <div class="track">
     <div class="ruler">${ruler.filter((t) => (t * 1000) / total < 0.93).map((t) => `<span style="left:${((t * 1000) / total) * 100}%">${fmt(t)}</span>`).join("")}<span class="end">${fmt(total / 1000)}</span></div>
     ${LANES.map(([k]) => `<div class="lane">${marks.filter((m) => m.lane === k).map((m) => `<i class="tick ${k}" style="left:${m.pct}%"></i>`).join("")}${

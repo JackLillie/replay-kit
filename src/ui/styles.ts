@@ -129,7 +129,7 @@ export const REPLAY_KIT_UI_CSS = `
 
 .rk-grid-replay {
   flex: 1; min-height: 0; display: grid;
-  grid-template-columns: minmax(380px, 30%) minmax(0, 1fr);
+  grid-template-columns: minmax(404px, 30%) minmax(0, 1fr);
   grid-template-rows: fit-content(46%) minmax(0, 1fr);
   grid-template-areas: "list deck" "log deck";
 }
@@ -256,6 +256,8 @@ export const REPLAY_KIT_UI_CSS = `
   background: var(--rk-ink); color: var(--rk-paper); font-size: 11px; font-weight: 600; margin-right: 8px; vertical-align: 1px;
 }
 .rk-side-note { margin: 0; padding: 8px 14px 0; color: var(--rk-ink-2); font-size: 12px; }
+.rk-side-more { margin: 8px 14px 0; }
+.rk-filters-summary { display: none; color: var(--rk-ink-2); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 .rk-heat-stage { overflow: auto; background: var(--rk-desk); padding: 16px; min-width: 0; min-height: 0; }
 .rk-heat-fit { margin: 0 auto; position: relative; }
@@ -283,6 +285,8 @@ export const REPLAY_KIT_UI_CSS = `
   .rk-player-frame { border-radius: 0; border-left: 0; border-right: 0; }
   .rk-heat-stage { padding: 12px; max-height: 70vh; border-bottom: 1px solid var(--rk-rule-strong); }
   .rk-filters-toggle { display: inline-flex; }
+  .rk-filters-summary { display: block; flex: 1 1 0; }
+  .rk-filters-open .rk-filters-summary { display: none; }
   .rk-toolbar-refresh { margin-left: auto; }
   .rk-filters { display: none; order: 3; width: 100%; flex-wrap: wrap; align-items: center; gap: 8px; }
   .rk-filters-open .rk-filters { display: flex; }

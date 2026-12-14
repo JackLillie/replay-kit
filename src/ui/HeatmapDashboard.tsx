@@ -53,6 +53,7 @@ export function HeatmapDashboard(props: HeatmapDashboardProps) {
   const [fit, setFit] = useState(1);
   const [offPage, setOffPage] = useState(0);
   const [filtersOpen, setFiltersOpen] = useState(false);
+  const [showAllClicked, setShowAllClicked] = useState(false);
 
   const mountedRef = useRef(true);
   const stageRef = useRef<HTMLDivElement | null>(null);
@@ -205,7 +206,14 @@ export function HeatmapDashboard(props: HeatmapDashboardProps) {
     // Memoize selector lookups & bounding rects per redraw to avoid 2000x DOM reflows.
     const rectCache = new Map<
       string,
-      { left: number; top: number; width: number; height: number; field: boolean } | null
+      {
+        left: number;
+        top: number;
+        width: number;
+        height: number;
+        field: boolean;
+        el: Element;
+      } | null
     >();
 
     let missing = 0;
@@ -227,6 +235,7 @@ export function HeatmapDashboard(props: HeatmapDashboardProps) {
                   width: r.width,
                   height: r.height,
                   field: /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName),
+                  el,
                 };
               }
             }
@@ -264,68 +273,155 @@ export function HeatmapDashboard(props: HeatmapDashboardProps) {
       drawCtx.lineTo(width, data.avgFoldPx);
       drawCtx.stroke();
       const foldLabel = `Average fold, ${data.avgFoldPx}px`;
-      drawCtx.font = "600 12px system-ui, sans-serif";
-      const labelW = Math.ceil(drawCtx.measureText(foldLabel).width) + 14;
+      const k = 1 / Math.max(0.2, fit);
+      drawCtx.font = `600 ${11 * k}px system-ui, sans-serif`;
+      const labelW = Math.ceil(drawCtx.measureText(foldLabel).width) + 12 * k;
       drawCtx.fillStyle = "#14181C";
-      drawCtx.fillRect(8, data.avgFoldPx - 24, labelW, 20);
+      drawCtx.fillRect(6 * k, data.avgFoldPx - 22 * k, labelW, 18 * k);
       drawCtx.fillStyle = "#FFFFFF";
-      drawCtx.fillText(foldLabel, 15, data.avgFoldPx - 10);
+      drawCtx.fillText(foldLabel, 12 * k, data.avgFoldPx - 9.5 * k);
       drawCtx.restore();
     }
 
     const radius = viewport === "mobile" ? 24 : 30;
-    // Ordinary clicks first, then dead clicks, then rage clicks, so problems stay visible.
+    // Marks keep the same size on screen however far the preview is scaled down.
+    const unit = 1 / Math.max(0.2, fit);
     const weight = (kind: string) =>
       kind === "rage_click" || kind === "rage_tap" ? 2 : kind === "dead_click" ? 1 : 0;
-    const ordered = [...data.points].sort((a, b) => weight(a.kind) - weight(b.kind));
-    const problems: Array<{ x: number; y: number; rage: boolean }> = [];
-    for (const pt of ordered) {
+    const placed: Array<{ x: number; y: number; w: number }> = [];
+    for (const pt of data.points) {
       const pos = resolvePoint(pt);
-      if (!pos) continue;
-      const grad = drawCtx.createRadialGradient(
-        pos.x,
-        pos.y,
-        2,
-        pos.x,
-        pos.y,
-        radius
-      );
-      if (pt.kind === "rage_click" || pt.kind === "rage_tap") {
-        grad.addColorStop(0, "rgba(200, 40, 30, 0.58)");
-        grad.addColorStop(0.5, "rgba(200, 40, 30, 0.28)");
-        grad.addColorStop(1, "rgba(200, 40, 30, 0)");
-      } else if (pt.kind === "dead_click") {
-        grad.addColorStop(0, "rgba(224, 142, 11, 0.56)");
-        grad.addColorStop(0.5, "rgba(224, 142, 11, 0.26)");
-        grad.addColorStop(1, "rgba(224, 142, 11, 0)");
-      } else {
-        // A light core keeps clicks visible on dark buttons as well as on white.
-        grad.addColorStop(0, "rgba(186, 214, 255, 0.95)");
-        grad.addColorStop(0.2, "rgba(31, 111, 235, 0.66)");
-        grad.addColorStop(0.55, "rgba(31, 111, 235, 0.24)");
-        grad.addColorStop(1, "rgba(31, 111, 235, 0)");
-      }
+      if (pos) placed.push({ ...pos, w: weight(pt.kind) });
+    }
+    const blob = (x: number, y: number, stops: Array<[number, string]>) => {
+      const grad = drawCtx.createRadialGradient(x, y, 2, x, y, radius);
+      for (const [at, colour] of stops) grad.addColorStop(at, colour);
       drawCtx.fillStyle = grad;
       drawCtx.beginPath();
-      drawCtx.arc(pos.x, pos.y, radius, 0, Math.PI * 2);
+      drawCtx.arc(x, y, radius, 0, Math.PI * 2);
       drawCtx.fill();
-      if (weight(pt.kind) > 0) problems.push({ ...pos, rage: weight(pt.kind) === 2 });
+    };
+    // Ordinary clicks: one click is faint, many on the same spot build up to solid.
+    // The light core keeps them visible on dark buttons as well as on white.
+    for (const p of placed) {
+      if (p.w !== 0) continue;
+      blob(p.x, p.y, [
+        [0, "rgba(186, 214, 255, 0.6)"],
+        [0.2, "rgba(31, 111, 235, 0.42)"],
+        [0.55, "rgba(31, 111, 235, 0.16)"],
+        [1, "rgba(31, 111, 235, 0)"],
+      ]);
     }
-    // Problem clicks also get a ring, so they never blend into the clicks under them
-    // and the text they sit on stays readable through the middle.
+    // Clear the blue from under problem clicks, so red reads as red and amber as amber.
+    const problems = placed.filter((p) => p.w > 0).sort((a, b) => a.w - b.w);
+    drawCtx.globalCompositeOperation = "destination-out";
+    for (const p of problems) {
+      blob(p.x, p.y, [
+        [0, "rgba(0, 0, 0, 0.92)"],
+        [0.6, "rgba(0, 0, 0, 0.55)"],
+        [1, "rgba(0, 0, 0, 0)"],
+      ]);
+    }
+    drawCtx.globalCompositeOperation = "source-over";
+    for (const p of problems) {
+      blob(
+        p.x,
+        p.y,
+        p.w === 2
+          ? [
+              [0, "rgba(200, 40, 30, 0.58)"],
+              [0.5, "rgba(200, 40, 30, 0.28)"],
+              [1, "rgba(200, 40, 30, 0)"],
+            ]
+          : [
+              [0, "rgba(224, 142, 11, 0.56)"],
+              [0.5, "rgba(224, 142, 11, 0.26)"],
+              [1, "rgba(224, 142, 11, 0)"],
+            ]
+      );
+    }
+    // Each problem click also gets a ring, which leaves the text under it readable.
     for (const p of problems) {
       drawCtx.beginPath();
-      drawCtx.arc(p.x, p.y, 7, 0, Math.PI * 2);
-      drawCtx.lineWidth = 5;
+      drawCtx.arc(p.x, p.y, 6 * unit, 0, Math.PI * 2);
+      drawCtx.lineWidth = 4.5 * unit;
       drawCtx.strokeStyle = "#FFFFFF";
       drawCtx.stroke();
-      drawCtx.lineWidth = 2.5;
-      drawCtx.strokeStyle = p.rage ? "#C8281E" : "#E08E0B";
+      drawCtx.lineWidth = 2.2 * unit;
+      drawCtx.strokeStyle = p.w === 2 ? "#C8281E" : "#E08E0B";
       drawCtx.stroke();
     }
     // Number the five most clicked elements, matching the table beside the page.
     if (doc) {
-      drawCtx.font = "600 11px system-ui, sans-serif";
+      const half = 8.5 * unit;
+      const gap = 4 * unit;
+      const taken: Array<{ x: number; y: number }> = [];
+      const pageDoc = doc;
+      // A spot is free when the number would cover no text, control or other number.
+      const isFree = (el: Element, cx: number, cy: number): boolean => {
+        if (cx - half < 1 || cx + half > width - 1 || cy - half < 1 || cy + half > height - 1) {
+          return false;
+        }
+        if (taken.some((t) => Math.abs(t.x - cx) < half * 2 + 2 && Math.abs(t.y - cy) < half * 2 + 2)) {
+          return false;
+        }
+        const vy = cy - docScrollY;
+        // Another clicked element under the spot rules it out straight away.
+        for (const other of rectCache.values()) {
+          if (!other || other.el === el || other.el.contains(el)) continue;
+          if (
+            other.left < cx + half &&
+            other.left + other.width > cx - half &&
+            other.top < cy + half &&
+            other.top + other.height > cy - half
+          ) {
+            return false;
+          }
+        }
+        const probes: Array<[number, number]> = [];
+        for (const dx of [-half, 0, half]) {
+          for (const dy of [-half, 0, half]) probes.push([cx + dx, vy + dy]);
+        }
+        const seen = new Set<Element>();
+        for (const [px, py] of probes) {
+          let hit: Element | null = null;
+          try {
+            hit = pageDoc.elementFromPoint(px, py);
+          } catch {
+            return false;
+          }
+          if (!hit) return false;
+          if (hit === pageDoc.body || hit === pageDoc.documentElement) continue;
+          if (hit === el) return false;
+          if (hit.contains(el)) continue; // a shared container: empty space
+          if (seen.has(hit)) continue;
+          seen.add(hit);
+          if (/^(INPUT|TEXTAREA|SELECT|BUTTON|A|IMG|SVG|CANVAS|VIDEO|SUMMARY)$/i.test(hit.tagName)) {
+            return false;
+          }
+          // Otherwise only its text counts: a block's box often runs wider than its words.
+          try {
+            const range = pageDoc.createRange();
+            range.selectNodeContents(hit);
+            const rects = range.getClientRects();
+            for (let i = 0; i < rects.length; i++) {
+              const r = rects[i];
+              if (
+                r.left < cx + half &&
+                r.right > cx - half &&
+                r.top < vy + half &&
+                r.bottom > vy - half
+              ) {
+                return false;
+              }
+            }
+          } catch {
+            return false;
+          }
+        }
+        return true;
+      };
+      drawCtx.font = `600 ${11 * unit}px system-ui, sans-serif`;
       drawCtx.textAlign = "center";
       drawCtx.textBaseline = "middle";
       data.clickClusters.slice(0, 5).forEach((c, i) => {
@@ -333,40 +429,36 @@ export function HeatmapDashboard(props: HeatmapDashboardProps) {
         if (!rect) return;
         const right = rect.left + rect.width;
         const midY = rect.top + rect.height / 2;
-        let x: number;
-        let y: number;
-        if (rect.field) {
-          // A form field: inside its right end, clear of the label above and the text typed in it.
-          x = right - 15;
-          y = midY;
-        } else if (rect.width >= 260) {
-          // A wide row or full-width button: tucked inside its top-left corner.
-          x = rect.left + 12;
-          y = rect.top + 12;
-        } else if (rect.height < 30) {
-          // A small tag or link: beside it, on whichever side has room.
-          x = right + 13 <= width - 10 ? right + 13 : rect.left - 13;
-          y = midY;
-        } else {
-          // A button: just above its right end, clear of its label and the heat on it.
-          x = right - 9;
-          y = rect.top - 13;
+        // Outside the element first: above its right end, beside it, above its left end.
+        const outside: Array<[number, number]> = [
+          [right - half, rect.top - half - gap],
+          [right + half + gap, midY],
+          [rect.left - half - gap, midY],
+          [rect.left + half, rect.top - half - gap],
+        ];
+        let spot = outside.find(([cx, cy]) => isFree(rect.el, cx, cy));
+        if (!spot) {
+          // No room around it: inside a field's right end, or inside the element's corner.
+          spot = rect.field
+            ? [right - half - gap, midY]
+            : [rect.left + half + gap, rect.top + half + gap];
         }
-        x = Math.min(width - 10, Math.max(10, x));
-        y = Math.max(10, y);
+        const x = Math.min(width - half - 1, Math.max(half + 1, spot[0]));
+        const y = Math.max(half + 1, spot[1]);
+        taken.push({ x, y });
         drawCtx.fillStyle = "#FFFFFF";
-        drawCtx.fillRect(x - 10, y - 10, 20, 20);
+        drawCtx.fillRect(x - half - unit, y - half - unit, (half + unit) * 2, (half + unit) * 2);
         drawCtx.fillStyle = "#14181C";
-        drawCtx.fillRect(x - 9, y - 9, 18, 18);
+        drawCtx.fillRect(x - half, y - half, half * 2, half * 2);
         drawCtx.fillStyle = "#FFFFFF";
-        drawCtx.fillText(String(i + 1), x, y + 0.5);
+        drawCtx.fillText(String(i + 1), x, y + 0.5 * unit);
       });
       drawCtx.textAlign = "start";
       drawCtx.textBaseline = "alphabetic";
     }
     setOffPage((prev) => (prev === missing ? prev : missing));
 
-  }, [data, preset.height, preset.width, viewport]);
+  }, [data, fit, preset.height, preset.width, viewport]);
 
   const drawHeatmapCanvasRef = useRef(drawHeatmapCanvas);
   drawHeatmapCanvasRef.current = drawHeatmapCanvas;
@@ -374,6 +466,12 @@ export function HeatmapDashboard(props: HeatmapDashboardProps) {
   useEffect(() => {
     drawHeatmapCanvas();
   }, [drawHeatmapCanvas]);
+
+  // The preview grows to the page's full height after its first draw; draw again once it
+  // has, so every element is on screen to be measured.
+  useEffect(() => {
+    drawHeatmapCanvasRef.current();
+  }, [iframeDocHeight]);
 
   const isWebPath = path.startsWith("/");
   const previewSrc = isWebPath
@@ -393,6 +491,11 @@ export function HeatmapDashboard(props: HeatmapDashboardProps) {
         >
           Filters
         </button>
+        <span className="rk-filters-summary">
+          {path},{" "}
+          {viewport === "mobile" ? "phone" : viewport === "tablet" ? "tablet" : "desktop"},{" "}
+          {days === 1 ? "24 hours" : `${days} days`}
+        </span>
         <div className="rk-filters">
           <select
             value={path}
@@ -605,7 +708,7 @@ export function HeatmapDashboard(props: HeatmapDashboardProps) {
                     </tr>
                   </thead>
                   <tbody>
-                    {data.clickClusters.slice(0, 15).map((c, i) => {
+                    {data.clickClusters.slice(0, showAllClicked ? 50 : 5).map((c, i) => {
                       const el = prettyTarget(c.targetKey);
                       return (
                         <tr key={c.targetKey}>
@@ -631,6 +734,18 @@ export function HeatmapDashboard(props: HeatmapDashboardProps) {
                   </tbody>
                 </table>
               )}
+              {data.clickClusters.length > 5 ? (
+                <button
+                  type="button"
+                  className="rk-btn rk-side-more"
+                  aria-expanded={showAllClicked}
+                  onClick={() => setShowAllClicked((v) => !v)}
+                >
+                  {showAllClicked
+                    ? "Show the top 5"
+                    : `Show all ${Math.min(50, data.clickClusters.length)}`}
+                </button>
+              ) : null}
 
               {offPage > 0 ? (
                 <p className="rk-side-note">
