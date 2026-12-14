@@ -1,5 +1,6 @@
-const PREFIX_RE = /^(?:[a-z][a-z0-9_]{0,31})?$/;
+const PREFIX_RE = /^(?:[a-z][a-z0-9_]{0,24})?$/;
 const IDENT_RE = /^[a-z_][a-z0-9_]{0,62}$/;
+const UNSAFE_RLS_EXPR_RE = /[;\x00]|--|\/\*|\*\//;
 
 export function validateTablePrefix(tablePrefix: string): string {
   const prefix = (tablePrefix ?? "").trim();
@@ -123,16 +124,25 @@ export function generatePostgresMigrationSql(
     "  expires_at        timestamptz NOT NULL",
     ");",
     "",
+    `CREATE INDEX IF NOT EXISTS ${tables.replay}_started_idx`,
+    `  ON ${tables.qualifiedReplay} (started_at DESC);`,
     `CREATE INDEX IF NOT EXISTS ${tables.replay}_path_started_idx`,
     `  ON ${tables.qualifiedReplay} (path, started_at DESC);`,
+    `CREATE INDEX IF NOT EXISTS ${tables.replay}_path_device_started_idx`,
+    `  ON ${tables.qualifiedReplay} (path, device_type, started_at DESC);`,
     `CREATE INDEX IF NOT EXISTS ${tables.replay}_stage_started_idx`,
     `  ON ${tables.qualifiedReplay} (furthest_stage, started_at DESC);`,
     `CREATE INDEX IF NOT EXISTS ${tables.replay}_campaign_started_idx`,
-    `  ON ${tables.qualifiedReplay} (utm_campaign, started_at DESC);`,
+    `  ON ${tables.qualifiedReplay} (utm_campaign, started_at DESC)`,
+    `  WHERE utm_campaign IS NOT NULL;`,
     `CREATE INDEX IF NOT EXISTS ${tables.replay}_platform_started_idx`,
     `  ON ${tables.qualifiedReplay} (platform, started_at DESC);`,
     `CREATE INDEX IF NOT EXISTS ${tables.replay}_has_replay_started_idx`,
-    `  ON ${tables.qualifiedReplay} (has_replay, started_at DESC);`,
+    `  ON ${tables.qualifiedReplay} (started_at DESC)`,
+    `  WHERE has_replay = true;`,
+    `CREATE INDEX IF NOT EXISTS ${tables.replay}_rage_started_idx`,
+    `  ON ${tables.qualifiedReplay} (started_at DESC)`,
+    `  WHERE rage_click_count > 0;`,
     `CREATE INDEX IF NOT EXISTS ${tables.replay}_expires_idx`,
     `  ON ${tables.qualifiedReplay} (expires_at);`,
     "",
@@ -167,8 +177,13 @@ export function generatePostgresMigrationSql(
     "  expires_at        timestamptz NOT NULL",
     ");",
     "",
+    `CREATE INDEX IF NOT EXISTS ${tables.heatmap}_path_kind_created_idx`,
+    `  ON ${tables.qualifiedHeatmap} (path, kind, created_at DESC);`,
     `CREATE INDEX IF NOT EXISTS ${tables.heatmap}_path_vp_kind_created_idx`,
     `  ON ${tables.qualifiedHeatmap} (path, viewport_bucket, kind, created_at DESC);`,
+    `CREATE INDEX IF NOT EXISTS ${tables.heatmap}_section_view_idx`,
+    `  ON ${tables.qualifiedHeatmap} (path, created_at DESC)`,
+    `  WHERE kind = 'section_view' AND section_key IS NOT NULL;`,
     `CREATE INDEX IF NOT EXISTS ${tables.heatmap}_path_build_vp_kind_idx`,
     `  ON ${tables.qualifiedHeatmap} (path, build_id, viewport_bucket, kind);`,
     `CREATE INDEX IF NOT EXISTS ${tables.heatmap}_session_idx`,
@@ -197,7 +212,14 @@ export function generatePostgresMigrationSql(
   }
 
   if (options.enableRls) {
-    const expr = options.rlsPolicyExpression || "auth.role() = 'service_role'";
+    const expr = (
+      options.rlsPolicyExpression || "auth.role() = 'service_role'"
+    ).trim();
+    if (!expr || UNSAFE_RLS_EXPR_RE.test(expr)) {
+      throw new Error(
+        `Invalid rlsPolicyExpression "${options.rlsPolicyExpression}". Must be a single SQL boolean expression without statement terminators or comments.`
+      );
+    }
     for (const tbl of [
       tables.qualifiedReplay,
       tables.qualifiedChunk,

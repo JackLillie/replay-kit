@@ -1,4 +1,3 @@
-import crypto from "node:crypto";
 import { gunzipSync } from "node:zlib";
 import {
   SESSION_REPLAY_LIMITS,
@@ -10,7 +9,28 @@ import {
   validateRrwebEventArray,
   type ReplayInAppBrowser,
 } from "../core";
-import { getHeader, type HeaderBag } from "./auth";
+import { getHeader, timingSafeCompareStrings, type HeaderBag } from "./auth";
+
+const MAX_CHUNK_META_RAW_LEN = 8192;
+const allowedOriginCache = new WeakMap<readonly string[], ReadonlySet<string>>();
+
+function getNormalizedOriginSet(
+  allowedOrigins: readonly string[]
+): ReadonlySet<string> {
+  const cached = allowedOriginCache.get(allowedOrigins);
+  if (cached) return cached;
+  const set = new Set<string>();
+  for (let i = 0; i < allowedOrigins.length; i++) {
+    try {
+      const origin = new URL(allowedOrigins[i]).origin;
+      if (origin && origin !== "null") set.add(origin);
+    } catch {
+      // Skip invalid origin entries
+    }
+  }
+  allowedOriginCache.set(allowedOrigins, set);
+  return set;
+}
 
 export interface OriginGuardOptions {
   allowedOrigins: readonly string[];
@@ -37,27 +57,17 @@ export function isAllowedReplayOrigin(
     const expectedMobileKey = options.mobileClientKey?.trim();
     if (expectedMobileKey) {
       const provided = (getHeader(headers, "x-replay-client-key") ?? "").trim();
-      const a = Buffer.from(provided, "utf8");
-      const b = Buffer.from(expectedMobileKey, "utf8");
-      if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return false;
+      if (!provided || !timingSafeCompareStrings(provided, expectedMobileKey)) {
+        return false;
+      }
     }
     return true;
   }
 
   try {
     const parsedOrigin = new URL(candidate).origin;
-    const allowedSet = new Set(
-      options.allowedOrigins
-        .map((o) => {
-          try {
-            return new URL(o).origin;
-          } catch {
-            return "";
-          }
-        })
-        .filter(Boolean)
-    );
-    return allowedSet.has(parsedOrigin);
+    if (!parsedOrigin || parsedOrigin === "null") return false;
+    return getNormalizedOriginSet(options.allowedOrigins).has(parsedOrigin);
   } catch {
     return false;
   }
@@ -97,7 +107,7 @@ export function decodeChunkMeta(
   queryParamM?: string | null
 ): unknown {
   const headerRaw = getHeader(headers, "x-replay-meta");
-  if (headerRaw && headerRaw.trim()) {
+  if (headerRaw && headerRaw.length <= MAX_CHUNK_META_RAW_LEN && headerRaw.trim()) {
     const trimmed = headerRaw.trim();
     try {
       return JSON.parse(Buffer.from(trimmed, "base64url").toString("utf8"));
@@ -109,7 +119,11 @@ export function decodeChunkMeta(
       }
     }
   }
-  if (queryParamM && queryParamM.trim()) {
+  if (
+    queryParamM &&
+    queryParamM.length <= MAX_CHUNK_META_RAW_LEN &&
+    queryParamM.trim()
+  ) {
     try {
       return JSON.parse(
         Buffer.from(queryParamM.trim(), "base64url").toString("utf8")

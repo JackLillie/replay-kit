@@ -18,9 +18,13 @@ import {
 } from "./guards";
 import type { ReplayService } from "./service";
 
+const MAX_HEATMAP_BODY_BYTES = 128 * 1024;
+const MAX_CHUNK_BODY_BYTES = SESSION_REPLAY_LIMITS.maxChunkCompressedBytes;
+
 const INTERNAL_HEADERS: Record<string, string> = {
   "X-Robots-Tag": "noindex, nofollow",
   "Cache-Control": "private, no-store",
+  "X-Content-Type-Options": "nosniff",
 };
 
 function jsonResponse(
@@ -40,11 +44,62 @@ function jsonResponse(
 function searchParamsToObject(
   params: URLSearchParams
 ): Record<string, string> {
-  const out: Record<string, string> = {};
+  const out = Object.create(null) as Record<string, string>;
   for (const [k, v] of params.entries()) {
     if (v !== "") out[k] = v;
   }
   return out;
+}
+
+/**
+ * Stream a Web Request body with a strict byte ceiling to prevent OOM DoS
+ * before full buffering occurs. Returns `null` when the payload exceeds `maxBytes`.
+ */
+async function readBoundedBody(
+  request: Request,
+  maxBytes: number
+): Promise<Buffer | null> {
+  const clHeader = request.headers.get("content-length");
+  if (clHeader !== null) {
+    const declared = Number(clHeader);
+    if (Number.isFinite(declared) && declared > maxBytes) {
+      return null;
+    }
+  }
+  const stream = request.body;
+  if (!stream) {
+    const ab = await request.arrayBuffer();
+    if (ab.byteLength > maxBytes) return null;
+    return Buffer.from(ab);
+  }
+  const reader = stream.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value) {
+        total += value.byteLength;
+        if (total > maxBytes) {
+          await reader.cancel().catch(() => {});
+          return null;
+        }
+        chunks.push(value);
+      }
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return Buffer.concat(chunks, total);
+}
+
+function safeParseUrl(rawUrl: string): URL | null {
+  try {
+    return new URL(rawUrl);
+  } catch {
+    return null;
+  }
 }
 
 export interface NextReplayAdapterOptions {
@@ -70,8 +125,17 @@ export function createNextReplayHandlers(
     const keyRes = service.verifyMcpKey(request.headers);
     if (keyRes.ok) return null;
     if (options.authorizeAdmin) {
-      const ok = await options.authorizeAdmin(request);
-      if (ok) return null;
+      try {
+        const ok = await options.authorizeAdmin(request);
+        if (ok) return null;
+      } catch (err) {
+        options.onError?.("internal/auth", err);
+        return jsonResponse(
+          { error: "Authorization check failed." },
+          401,
+          INTERNAL_HEADERS
+        );
+      }
     }
     return jsonResponse(
       { error: "Admin sign-in or internal API key required." },
@@ -80,12 +144,24 @@ export function createNextReplayHandlers(
     );
   };
 
+  const runRateLimit = async (
+    request: Request,
+    bucket: "heatmap" | "chunk" | "internal"
+  ): Promise<boolean> => {
+    if (!options.checkRateLimit) return true;
+    try {
+      return Boolean(await options.checkRateLimit(request, bucket));
+    } catch (err) {
+      options.onError?.(`ratelimit/${bucket}`, err);
+      return true;
+    }
+  };
+
   return {
     async handleHeatmapPost(request: Request): Promise<Response> {
       if (!service.isEnabled()) return new Response(null, { status: 204 });
-      if (options.checkRateLimit) {
-        const allowed = await options.checkRateLimit(request, "heatmap");
-        if (!allowed) return jsonResponse({ error: "rate_limited" }, 429);
+      if (!(await runRateLimit(request, "heatmap"))) {
+        return jsonResponse({ error: "rate_limited" }, 429);
       }
       if (
         !isAllowedReplayOrigin(request.headers, {
@@ -98,14 +174,14 @@ export function createNextReplayHandlers(
         return new Response(null, { status: 204 });
       }
 
-      const rawText = await request.text();
-      if (Buffer.byteLength(rawText, "utf8") > 128 * 1024) {
+      const bodyBuf = await readBoundedBody(request, MAX_HEATMAP_BODY_BYTES);
+      if (!bodyBuf) {
         return jsonResponse({ error: "payload_too_large" }, 413);
       }
 
       let rawObj: unknown;
       try {
-        rawObj = JSON.parse(rawText);
+        rawObj = JSON.parse(bodyBuf.toString("utf8"));
       } catch {
         return jsonResponse({ error: "invalid_json" }, 400);
       }
@@ -141,9 +217,8 @@ export function createNextReplayHandlers(
 
     async handleChunkPost(request: Request): Promise<Response> {
       if (!service.isEnabled()) return new Response(null, { status: 204 });
-      if (options.checkRateLimit) {
-        const allowed = await options.checkRateLimit(request, "chunk");
-        if (!allowed) return jsonResponse({ error: "rate_limited" }, 429);
+      if (!(await runRateLimit(request, "chunk"))) {
+        return jsonResponse({ error: "rate_limited" }, 429);
       }
       if (
         !isAllowedReplayOrigin(request.headers, {
@@ -156,7 +231,10 @@ export function createNextReplayHandlers(
         return new Response(null, { status: 204 });
       }
 
-      const url = new URL(request.url);
+      const url = safeParseUrl(request.url);
+      if (!url) {
+        return jsonResponse({ error: "invalid_url" }, 400);
+      }
       const metaRaw = decodeChunkMeta(request.headers, url.searchParams.get("m"));
       const metaParsed = chunkMetaSchema.safeParse(metaRaw);
       if (!metaParsed.success) {
@@ -166,11 +244,10 @@ export function createNextReplayHandlers(
         return new Response(null, { status: 204 });
       }
 
-      const ab = await request.arrayBuffer();
-      if (ab.byteLength > SESSION_REPLAY_LIMITS.maxChunkCompressedBytes + 4096) {
+      const bodyBuf = await readBoundedBody(request, MAX_CHUNK_BODY_BYTES);
+      if (!bodyBuf) {
         return jsonResponse({ error: "compressed_too_large" }, 413);
       }
-      const bodyBuf = Buffer.from(ab);
       const valid = validateGzippedRrwebChunk(bodyBuf);
       if (!valid.ok) {
         return jsonResponse({ error: valid.reason }, 400);
@@ -201,13 +278,19 @@ export function createNextReplayHandlers(
     async handleListReplaysGet(request: Request): Promise<Response> {
       const denied = await checkAdminOrKey(request);
       if (denied) return denied;
-      const url = new URL(request.url);
+      if (!(await runRateLimit(request, "internal"))) {
+        return jsonResponse({ error: "rate_limited" }, 429, INTERNAL_HEADERS);
+      }
+      const url = safeParseUrl(request.url);
+      if (!url) {
+        return jsonResponse({ error: "invalid_url" }, 400, INTERNAL_HEADERS);
+      }
       const parsed = replayListQuerySchema.safeParse(
         searchParamsToObject(url.searchParams)
       );
       if (!parsed.success) {
         return jsonResponse(
-          { error: "invalid_query", issues: parsed.error.issues },
+          { error: "invalid_query", issues: parsed.error.issues.slice(0, 5) },
           400,
           INTERNAL_HEADERS
         );
@@ -227,6 +310,9 @@ export function createNextReplayHandlers(
     ): Promise<Response> {
       const denied = await checkAdminOrKey(request);
       if (denied) return denied;
+      if (!(await runRateLimit(request, "internal"))) {
+        return jsonResponse({ error: "rate_limited" }, 429, INTERNAL_HEADERS);
+      }
       const parsedId = replaySessionIdSchema.safeParse(sessionId);
       if (!parsedId.success) {
         return jsonResponse(
@@ -253,6 +339,9 @@ export function createNextReplayHandlers(
     ): Promise<Response> {
       const denied = await checkAdminOrKey(request);
       if (denied) return denied;
+      if (!(await runRateLimit(request, "internal"))) {
+        return jsonResponse({ error: "rate_limited" }, 429, INTERNAL_HEADERS);
+      }
       const parsedId = replaySessionIdSchema.safeParse(sessionId);
       if (!parsedId.success) {
         return jsonResponse(
@@ -280,13 +369,19 @@ export function createNextReplayHandlers(
     async handleHeatmapSummaryGet(request: Request): Promise<Response> {
       const denied = await checkAdminOrKey(request);
       if (denied) return denied;
-      const url = new URL(request.url);
+      if (!(await runRateLimit(request, "internal"))) {
+        return jsonResponse({ error: "rate_limited" }, 429, INTERNAL_HEADERS);
+      }
+      const url = safeParseUrl(request.url);
+      if (!url) {
+        return jsonResponse({ error: "invalid_url" }, 400, INTERNAL_HEADERS);
+      }
       const parsed = heatmapQuerySchema.safeParse(
         searchParamsToObject(url.searchParams)
       );
       if (!parsed.success) {
         return jsonResponse(
-          { error: "invalid_query", issues: parsed.error.issues },
+          { error: "invalid_query", issues: parsed.error.issues.slice(0, 5) },
           400,
           INTERNAL_HEADERS
         );
@@ -318,12 +413,17 @@ export interface ExpressLikeResponse {
 
 export interface ExpressReplayAdapterOptions {
   authorizeAdmin?: (req: ExpressLikeRequest) => Promise<boolean> | boolean;
+  checkRateLimit?: (
+    req: ExpressLikeRequest,
+    bucket: "heatmap" | "chunk" | "internal"
+  ) => Promise<boolean> | boolean;
   onError?: (context: string, error: unknown) => void;
 }
 
 function setInternalHeaders(res: ExpressLikeResponse) {
   res.setHeader?.("X-Robots-Tag", "noindex, nofollow");
   res.setHeader?.("Cache-Control", "private, no-store");
+  res.setHeader?.("X-Content-Type-Options", "nosniff");
 }
 
 export function createExpressReplayHandlers(
@@ -338,13 +438,32 @@ export function createExpressReplayHandlers(
     const keyRes = service.verifyMcpKey(req.headers);
     if (keyRes.ok) return true;
     if (options.authorizeAdmin) {
-      const ok = await options.authorizeAdmin(req);
-      if (ok) return true;
+      try {
+        const ok = await options.authorizeAdmin(req);
+        if (ok) return true;
+      } catch (err) {
+        options.onError?.("internal/auth", err);
+        res.status(401).json({ error: "Authorization check failed." });
+        return false;
+      }
     }
     res
       .status(keyRes.status === 503 && !options.authorizeAdmin ? 503 : 401)
       .json({ error: "Admin sign-in or internal API key required." });
     return false;
+  };
+
+  const runRateLimit = async (
+    req: ExpressLikeRequest,
+    bucket: "heatmap" | "chunk" | "internal"
+  ): Promise<boolean> => {
+    if (!options.checkRateLimit) return true;
+    try {
+      return Boolean(await options.checkRateLimit(req, bucket));
+    } catch (err) {
+      options.onError?.(`ratelimit/${bucket}`, err);
+      return true;
+    }
   };
 
   return {
@@ -354,6 +473,10 @@ export function createExpressReplayHandlers(
     ): Promise<void> {
       if (!service.isEnabled()) {
         res.status(204).end();
+        return;
+      }
+      if (!(await runRateLimit(req, "heatmap"))) {
+        res.status(429).json({ error: "rate_limited" });
         return;
       }
       if (
@@ -369,7 +492,22 @@ export function createExpressReplayHandlers(
       }
 
       let rawObj: unknown = req.body;
-      if (typeof rawObj === "string") {
+      if (Buffer.isBuffer(rawObj) || rawObj instanceof Uint8Array) {
+        if (rawObj.byteLength > MAX_HEATMAP_BODY_BYTES) {
+          res.status(413).json({ error: "payload_too_large" });
+          return;
+        }
+        try {
+          rawObj = JSON.parse(Buffer.from(rawObj).toString("utf8"));
+        } catch {
+          res.status(400).json({ error: "invalid_json" });
+          return;
+        }
+      } else if (typeof rawObj === "string") {
+        if (Buffer.byteLength(rawObj, "utf8") > MAX_HEATMAP_BODY_BYTES) {
+          res.status(413).json({ error: "payload_too_large" });
+          return;
+        }
         try {
           rawObj = JSON.parse(rawObj);
         } catch {
@@ -412,6 +550,10 @@ export function createExpressReplayHandlers(
         res.status(204).end();
         return;
       }
+      if (!(await runRateLimit(req, "chunk"))) {
+        res.status(429).json({ error: "rate_limited" });
+        return;
+      }
       if (
         !isAllowedReplayOrigin(req.headers, {
           allowedOrigins: service.allowedOrigins,
@@ -439,6 +581,10 @@ export function createExpressReplayHandlers(
         : req.body instanceof Uint8Array
           ? Buffer.from(req.body)
           : Buffer.alloc(0);
+      if (bodyBuf.length > MAX_CHUNK_BODY_BYTES) {
+        res.status(413).json({ error: "compressed_too_large" });
+        return;
+      }
       const valid = validateGzippedRrwebChunk(bodyBuf);
       if (!valid.ok) {
         res.status(400).json({ error: valid.reason });
@@ -469,11 +615,15 @@ export function createExpressReplayHandlers(
       res: ExpressLikeResponse
     ): Promise<void> {
       if (!(await checkAdminOrKey(req, res))) return;
+      if (!(await runRateLimit(req, "internal"))) {
+        res.status(429).json({ error: "rate_limited" });
+        return;
+      }
       const parsed = replayListQuerySchema.safeParse(req.query ?? {});
       if (!parsed.success) {
         res
           .status(400)
-          .json({ error: "invalid_query", issues: parsed.error.issues });
+          .json({ error: "invalid_query", issues: parsed.error.issues.slice(0, 5) });
         return;
       }
       try {
@@ -489,6 +639,10 @@ export function createExpressReplayHandlers(
       res: ExpressLikeResponse
     ): Promise<void> {
       if (!(await checkAdminOrKey(req, res))) return;
+      if (!(await runRateLimit(req, "internal"))) {
+        res.status(429).json({ error: "rate_limited" });
+        return;
+      }
       const parsedId = replaySessionIdSchema.safeParse(req.params?.sessionId);
       if (!parsedId.success) {
         res.status(400).json({ error: "invalid_session_id" });
@@ -512,6 +666,10 @@ export function createExpressReplayHandlers(
       res: ExpressLikeResponse
     ): Promise<void> {
       if (!(await checkAdminOrKey(req, res))) return;
+      if (!(await runRateLimit(req, "internal"))) {
+        res.status(429).json({ error: "rate_limited" });
+        return;
+      }
       const parsedId = replaySessionIdSchema.safeParse(req.params?.sessionId);
       if (!parsedId.success) {
         res.status(400).json({ error: "invalid_session_id" });
@@ -535,11 +693,15 @@ export function createExpressReplayHandlers(
       res: ExpressLikeResponse
     ): Promise<void> {
       if (!(await checkAdminOrKey(req, res))) return;
+      if (!(await runRateLimit(req, "internal"))) {
+        res.status(429).json({ error: "rate_limited" });
+        return;
+      }
       const parsed = heatmapQuerySchema.safeParse(req.query ?? {});
       if (!parsed.success) {
         res
           .status(400)
-          .json({ error: "invalid_query", issues: parsed.error.issues });
+          .json({ error: "invalid_query", issues: parsed.error.issues.slice(0, 5) });
         return;
       }
       try {

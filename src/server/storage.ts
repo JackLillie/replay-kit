@@ -4,6 +4,14 @@ import type { ReplayTableNames } from "./ddl";
 
 export type ReplayStorageBackend = "r2" | "postgres";
 
+const SAFE_DATE_PREFIX_RE = /^\d{4}-\d{2}-\d{2}$/;
+const SAFE_SESSION_ID_RE = /^[a-zA-Z0-9_-]{8,80}$/;
+const SAFE_BUCKET_NAME_RE = /^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/;
+const MAX_TOTAL_DECOMPRESSED_BYTES = 16 * 1024 * 1024;
+const MAX_TOTAL_SESSION_EVENTS = 50_000;
+const R2_READ_CONCURRENCY = 6;
+const MAX_DELETE_PAGES = 5;
+
 export interface QueryResultLike<T = Record<string, any>> {
   rows: T[];
   rowCount?: number | null;
@@ -46,6 +54,13 @@ export function resolvePrivateReplayBucket(
   ).trim();
   if (!replayBucket) return null;
 
+  const normalizedBucket = replayBucket.toLowerCase();
+  if (!SAFE_BUCKET_NAME_RE.test(normalizedBucket)) {
+    throw new Error(
+      `Invalid R2 replay bucket name "${replayBucket}". Bucket names must match S3/R2 DNS naming rules.`
+    );
+  }
+
   const forbidden = new Set<string>(
     [
       ...(r2?.publicBucketNames ?? []),
@@ -53,11 +68,11 @@ export function resolvePrivateReplayBucket(
       env.R2_PUBLIC_BUCKET_NAME ?? "",
       env.PUBLIC_BUCKET_NAME ?? "",
     ]
-      .map((s) => s.trim())
+      .map((s) => s.trim().toLowerCase())
       .filter(Boolean)
   );
 
-  if (forbidden.has(replayBucket)) {
+  if (forbidden.has(normalizedBucket)) {
     throw new Error(
       `Refusing to write session replays to public bucket "${replayBucket}". Configure a dedicated private R2_REPLAY_BUCKET_NAME or leave it unset to use private Postgres BYTEA storage.`
     );
@@ -65,12 +80,67 @@ export function resolvePrivateReplayBucket(
   return replayBucket;
 }
 
-function r2ChunkKey(
+/**
+ * Validate and construct a traversal-proof S3/R2 prefix for a session's chunks.
+ */
+export function buildSafeR2Prefix(
+  datePrefix: string,
+  sessionId: string
+): string {
+  const cleanDate = typeof datePrefix === "string" ? datePrefix.trim() : "";
+  const cleanSession = typeof sessionId === "string" ? sessionId.trim() : "";
+  if (!SAFE_DATE_PREFIX_RE.test(cleanDate)) {
+    throw new Error(`Invalid replay R2 datePrefix: "${datePrefix}"`);
+  }
+  if (!SAFE_SESSION_ID_RE.test(cleanSession)) {
+    throw new Error(`Invalid replay R2 sessionId: "${sessionId}"`);
+  }
+  return `replays/${cleanDate}/${cleanSession}/`;
+}
+
+/**
+ * Validate and construct a traversal-proof S3/R2 object key for one replay chunk.
+ */
+export function buildSafeR2ChunkKey(
   datePrefix: string,
   sessionId: string,
   seq: number
 ): string {
-  return `replays/${datePrefix}/${sessionId}/${String(seq).padStart(4, "0")}.json.gz`;
+  if (
+    typeof seq !== "number" ||
+    !Number.isInteger(seq) ||
+    seq < 0 ||
+    seq >= SESSION_REPLAY_LIMITS.maxChunksPerSession
+  ) {
+    throw new Error(`Invalid replay chunk sequence number: ${String(seq)}`);
+  }
+  return `${buildSafeR2Prefix(datePrefix, sessionId)}${String(seq).padStart(4, "0")}.json.gz`;
+}
+
+function isSafeChunkKeyForPrefix(key: string, prefix: string): boolean {
+  if (!key.startsWith(prefix) || !key.endsWith(".json.gz")) return false;
+  const rel = key.slice(prefix.length);
+  return /^[0-9]{1,6}\.json\.gz$/.test(rel);
+}
+
+async function mapWithConcurrency<T, R>(
+  items: readonly T[],
+  limit: number,
+  worker: (item: T) => Promise<R>
+): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  let nextIdx = 0;
+  const runners = Array.from(
+    { length: Math.min(limit, items.length) },
+    async () => {
+      while (nextIdx < items.length) {
+        const idx = nextIdx++;
+        results[idx] = await worker(items[idx]);
+      }
+    }
+  );
+  await Promise.all(runners);
+  return results;
 }
 
 export class ReplayStorage {
@@ -79,6 +149,8 @@ export class ReplayStorage {
   private readonly r2?: ReplayR2Config;
   private readonly env: NodeJS.ProcessEnv;
   private cachedS3: S3LikeClient | null = null;
+  private s3SdkPromise: Promise<typeof import("@aws-sdk/client-s3")> | null =
+    null;
 
   constructor(params: {
     db: Queryable;
@@ -103,8 +175,11 @@ export class ReplayStorage {
     return this.getPrivateBucket() ? "r2" : "postgres";
   }
 
-  private async loadS3Sdk() {
-    return import("@aws-sdk/client-s3");
+  private loadS3Sdk() {
+    if (!this.s3SdkPromise) {
+      this.s3SdkPromise = import("@aws-sdk/client-s3");
+    }
+    return this.s3SdkPromise;
   }
 
   private async getS3Client(): Promise<S3LikeClient> {
@@ -140,14 +215,22 @@ export class ReplayStorage {
     seq: number;
     compressed: Buffer;
   }): Promise<ReplayStorageBackend> {
+    if (params.compressed.length > SESSION_REPLAY_LIMITS.maxChunkCompressedBytes) {
+      throw new Error("Compressed replay chunk exceeds maximum allowed size.");
+    }
     const bucket = this.getPrivateBucket();
     if (bucket) {
+      const key = buildSafeR2ChunkKey(
+        params.datePrefix,
+        params.sessionId,
+        params.seq
+      );
       const client = await this.getS3Client();
       const { PutObjectCommand } = await this.loadS3Sdk();
       await client.send(
         new PutObjectCommand({
           Bucket: bucket,
-          Key: r2ChunkKey(params.datePrefix, params.sessionId, params.seq),
+          Key: key,
           Body: params.compressed,
           ContentType: "application/gzip",
           CacheControl: "private, no-store",
@@ -177,52 +260,93 @@ export class ReplayStorage {
     if (params.storageBackend === "r2") {
       const bucket = this.getPrivateBucket();
       if (!bucket) return [];
+      const prefix = buildSafeR2Prefix(params.datePrefix, params.sessionId);
       const client = await this.getS3Client();
       const { ListObjectsV2Command, GetObjectCommand } = await this.loadS3Sdk();
-      const prefix = `replays/${params.datePrefix}/${params.sessionId}/`;
       const listed = await client.send(
-        new ListObjectsV2Command({ Bucket: bucket, Prefix: prefix, MaxKeys: 200 })
+        new ListObjectsV2Command({
+          Bucket: bucket,
+          Prefix: prefix,
+          MaxKeys: SESSION_REPLAY_LIMITS.maxChunksPerSession,
+        })
       );
       const keys: string[] = (listed.Contents ?? [])
         .map((o: { Key?: string }) => o.Key)
-        .filter((k: string | undefined): k is string => Boolean(k))
-        .sort();
-      for (const key of keys) {
-        const obj = await client.send(
-          new GetObjectCommand({ Bucket: bucket, Key: key })
-        );
-        if (!obj.Body) continue;
-        const bytes = await obj.Body.transformToByteArray();
-        chunks.push(Buffer.from(bytes));
+        .filter(
+          (k: string | undefined): k is string =>
+            typeof k === "string" && isSafeChunkKeyForPrefix(k, prefix)
+        )
+        .sort()
+        .slice(0, SESSION_REPLAY_LIMITS.maxChunksPerSession);
+
+      const downloaded = await mapWithConcurrency(
+        keys,
+        R2_READ_CONCURRENCY,
+        async (key): Promise<Buffer | null> => {
+          try {
+            const obj = await client.send(
+              new GetObjectCommand({ Bucket: bucket, Key: key })
+            );
+            if (!obj?.Body) return null;
+            const bytes = await obj.Body.transformToByteArray();
+            if (bytes.byteLength > SESSION_REPLAY_LIMITS.maxChunkCompressedBytes) {
+              return null;
+            }
+            return Buffer.from(bytes);
+          } catch {
+            return null;
+          }
+        }
+      );
+      for (const buf of downloaded) {
+        if (buf) chunks.push(buf);
       }
     } else {
       const { rows } = await this.db.query<{ payload: unknown }>(
         `SELECT payload FROM ${this.tables.qualifiedChunk}
          WHERE session_id = $1
-         ORDER BY seq ASC`,
-        [params.sessionId]
+         ORDER BY seq ASC
+         LIMIT $2`,
+        [params.sessionId, SESSION_REPLAY_LIMITS.maxChunksPerSession]
       );
       for (const row of rows) {
         if (Buffer.isBuffer(row.payload)) {
-          chunks.push(row.payload);
+          if (row.payload.length <= SESSION_REPLAY_LIMITS.maxChunkCompressedBytes) {
+            chunks.push(row.payload);
+          }
         } else if (row.payload instanceof Uint8Array) {
-          chunks.push(Buffer.from(row.payload));
+          if (row.payload.byteLength <= SESSION_REPLAY_LIMITS.maxChunkCompressedBytes) {
+            chunks.push(Buffer.from(row.payload));
+          }
         }
       }
     }
 
     const events: unknown[] = [];
+    let totalDecompressedBytes = 0;
     for (const gz of chunks) {
+      const remainingBytes =
+        MAX_TOTAL_DECOMPRESSED_BYTES - totalDecompressedBytes;
+      if (remainingBytes <= 0 || events.length >= MAX_TOTAL_SESSION_EVENTS) {
+        break;
+      }
       try {
         const raw = gunzipSync(gz, {
-          maxOutputLength: SESSION_REPLAY_LIMITS.maxChunkDecompressedBytes,
+          maxOutputLength: Math.min(
+            SESSION_REPLAY_LIMITS.maxChunkDecompressedBytes,
+            remainingBytes
+          ),
         });
+        totalDecompressedBytes += raw.length;
         const parsed: unknown = JSON.parse(raw.toString("utf8"));
         if (Array.isArray(parsed)) {
-          for (const ev of parsed) events.push(ev);
+          for (const ev of parsed) {
+            if (events.length >= MAX_TOTAL_SESSION_EVENTS) break;
+            events.push(ev);
+          }
         }
       } catch {
-        // Skip corrupt chunk without breaking rest of replay
+        // Skip corrupt or oversized chunk without breaking rest of replay
       }
     }
 
@@ -247,24 +371,38 @@ export class ReplayStorage {
   }): Promise<void> {
     const bucket = this.getPrivateBucket();
     if (!bucket) return;
+    const prefix = buildSafeR2Prefix(params.datePrefix, params.sessionId);
     const client = await this.getS3Client();
     const { ListObjectsV2Command, DeleteObjectsCommand } =
       await this.loadS3Sdk();
-    const prefix = `replays/${params.datePrefix}/${params.sessionId}/`;
-    const listed = await client.send(
-      new ListObjectsV2Command({ Bucket: bucket, Prefix: prefix, MaxKeys: 200 })
-    );
-    const objects = (listed.Contents ?? [])
-      .map((o: { Key?: string }) => o.Key)
-      .filter((k: string | undefined): k is string => Boolean(k))
-      .map((Key: string) => ({ Key }));
-    if (objects.length > 0) {
-      await client.send(
-        new DeleteObjectsCommand({
+
+    let continuationToken: string | undefined;
+    for (let page = 0; page < MAX_DELETE_PAGES; page++) {
+      const listed = await client.send(
+        new ListObjectsV2Command({
           Bucket: bucket,
-          Delete: { Objects: objects },
+          Prefix: prefix,
+          MaxKeys: 200,
+          ...(continuationToken ? { ContinuationToken: continuationToken } : {}),
         })
       );
+      const objects = (listed.Contents ?? [])
+        .map((o: { Key?: string }) => o.Key)
+        .filter(
+          (k: string | undefined): k is string =>
+            typeof k === "string" && isSafeChunkKeyForPrefix(k, prefix)
+        )
+        .map((Key: string) => ({ Key }));
+      if (objects.length > 0) {
+        await client.send(
+          new DeleteObjectsCommand({
+            Bucket: bucket,
+            Delete: { Objects: objects },
+          })
+        );
+      }
+      if (!listed.IsTruncated || !listed.NextContinuationToken) break;
+      continuationToken = listed.NextContinuationToken;
     }
   }
 }

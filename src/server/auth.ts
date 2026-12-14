@@ -1,10 +1,13 @@
 import crypto from "node:crypto";
 
+const MAX_AUTH_HEADER_LEN = 4096;
+
 export type HeaderBag =
   | Headers
   | Record<string, string | string[] | undefined>;
 
 export function getHeader(headers: HeaderBag, name: string): string | null {
+  if (!headers) return null;
   if (typeof (headers as Headers).get === "function") {
     const val = (headers as Headers).get(name);
     return val !== null && val !== undefined ? val : null;
@@ -20,12 +23,27 @@ export function getHeader(headers: HeaderBag, name: string): string | null {
   return null;
 }
 
+/**
+ * Constant-time string comparison using SHA-256 digests so neither content nor
+ * key byte-length is leaked via timing side channels.
+ */
+export function timingSafeCompareStrings(
+  provided: string,
+  expected: string
+): boolean {
+  const hashA = crypto.createHash("sha256").update(provided, "utf8").digest();
+  const hashB = crypto.createHash("sha256").update(expected, "utf8").digest();
+  return crypto.timingSafeEqual(hashA, hashB);
+}
+
 /** Extract a static API key from `x-api-key` or `Authorization: Bearer <key>`. */
 export function extractApiKey(headers: HeaderBag): string | null {
   const xKey = getHeader(headers, "x-api-key");
-  if (xKey && xKey.trim()) return xKey.trim();
+  if (xKey && xKey.length <= MAX_AUTH_HEADER_LEN && xKey.trim()) {
+    return xKey.trim();
+  }
   const auth = getHeader(headers, "authorization");
-  if (auth && /^Bearer\s+/i.test(auth)) {
+  if (auth && auth.length <= MAX_AUTH_HEADER_LEN && /^Bearer\s+/i.test(auth)) {
     const token = auth.replace(/^Bearer\s+/i, "").trim();
     if (token) return token;
   }
@@ -61,9 +79,7 @@ export function verifyStaticApiKey(
       reason: `Missing API key. Send Authorization: Bearer <${envKeyName}> or x-api-key header.`,
     };
   }
-  const a = Buffer.from(provided.trim(), "utf8");
-  const b = Buffer.from(trimmedExpected, "utf8");
-  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+  if (!timingSafeCompareStrings(provided.trim(), trimmedExpected)) {
     return { ok: false, status: 401, reason: "Invalid API key." };
   }
   return { ok: true };

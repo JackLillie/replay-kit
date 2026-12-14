@@ -6,7 +6,6 @@ import {
   SESSION_REPLAY_RETENTION_DAYS,
   redactPiiText,
   sanitizeReplayUrl,
-  stageRank,
   type ChunkMetaInput,
   type FunnelOverviewQuery,
   type FunnelOverviewResult,
@@ -39,6 +38,14 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 const IDLE_GAP_MS = 4_000;
 const USER_ACTIVITY_SOURCES = new Set([1, 2, 3, 5, 6, 7]);
 const SAFE_STAGE_RE = /^[a-z0-9_:-]{1,64}$/;
+const PURGE_R2_CONCURRENCY = 8;
+
+function scrubOptTag(raw: string | null | undefined, maxLen: number): string | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  return redactPiiText(trimmed).slice(0, maxLen);
+}
 
 export interface ReplayServiceConfig {
   db: Queryable;
@@ -187,6 +194,7 @@ export class ReplayService {
   private readonly sanitizePathFn?: (urlOrPath: string) => string;
   private readonly stageRankExprExcluded: string;
   private readonly stageRankExprCurrent: string;
+  private readonly stageRankMap: ReadonlyMap<string, number>;
 
   constructor(config: ReplayServiceConfig) {
     this.db = config.db;
@@ -202,6 +210,9 @@ export class ReplayService {
       config.funnelStages && config.funnelStages.length > 0
         ? [...config.funnelStages]
         : [...DEFAULT_FUNNEL_STAGES];
+    this.stageRankMap = new Map(
+      this.funnelStages.map((stage, idx) => [stage, idx] as const)
+    );
     this.trackedPaths = config.trackedPaths ? [...config.trackedPaths] : [];
     this.allowUnlistedPaths =
       config.allowUnlistedPaths ?? this.trackedPaths.length === 0;
@@ -210,7 +221,11 @@ export class ReplayService {
       config.allowedOrigins && config.allowedOrigins.length > 0
         ? [...config.allowedOrigins]
         : [this.siteOrigin];
-    this.retentionDays = config.retentionDays ?? SESSION_REPLAY_RETENTION_DAYS;
+    const rawRetention = config.retentionDays ?? SESSION_REPLAY_RETENTION_DAYS;
+    this.retentionDays =
+      typeof rawRetention === "number" && Number.isFinite(rawRetention)
+        ? Math.max(1, Math.min(3650, Math.round(rawRetention)))
+        : SESSION_REPLAY_RETENTION_DAYS;
     this.mcpKeyEnvVar = config.mcpKeyEnvVar ?? "INTERNAL_REPLAYS_MCP_KEY";
     this.explicitMcpKey = config.mcpKey;
     this.replaysPath = config.replaysPath ?? "/internal/replays";
@@ -267,9 +282,13 @@ export class ReplayService {
       const now = new Date();
       const expiresAt = this.computeExpiry(now);
       const datePrefix = now.toISOString().slice(0, 10);
-      const cleanCtaLabel = batch.ctaLabel
-        ? redactPiiText(batch.ctaLabel).slice(0, 120)
-        : null;
+      const cleanVariant = scrubOptTag(batch.variant, 64);
+      const cleanUtmSource = scrubOptTag(batch.utmSource, 80);
+      const cleanUtmMedium = scrubOptTag(batch.utmMedium, 80);
+      const cleanUtmCampaign = scrubOptTag(batch.utmCampaign, 80);
+      const cleanUtmContent = scrubOptTag(batch.utmContent, 80);
+      const cleanUtmTerm = scrubOptTag(batch.utmTerm, 80);
+      const cleanCtaLabel = scrubOptTag(batch.ctaLabel, 120);
       const sanitizedLast = batch.lastPath
         ? sanitizeReplayUrl(
             batch.lastPath,
@@ -280,7 +299,7 @@ export class ReplayService {
       const cleanLastPath = (
         this.sanitizePathFn ? this.sanitizePathFn(sanitizedLast) : sanitizedLast
       ).slice(0, 160);
-      const stage = this.funnelStages.includes(batch.furthestStage)
+      const stage = this.stageRankMap.has(batch.furthestStage)
         ? batch.furthestStage
         : this.funnelStages[0];
 
@@ -325,12 +344,12 @@ export class ReplayService {
           batch.platform,
           batch.locale ?? null,
           batch.buildId,
-          batch.variant ?? null,
-          batch.utmSource ?? null,
-          batch.utmMedium ?? null,
-          batch.utmCampaign ?? null,
-          batch.utmContent ?? null,
-          batch.utmTerm ?? null,
+          cleanVariant,
+          cleanUtmSource,
+          cleanUtmMedium,
+          cleanUtmCampaign,
+          cleanUtmContent,
+          cleanUtmTerm,
           batch.deviceType,
           ctx.inAppBrowser,
           batch.viewportW,
@@ -360,11 +379,17 @@ export class ReplayService {
       const placeholders: string[] = [];
       let idx = 1;
       for (const ev of batch.events) {
-        const rawTarget = ev.targetKey
-          ? ev.kind === "navigation" && this.sanitizePathFn
-            ? this.sanitizePathFn(ev.targetKey)
-            : ev.targetKey
-          : null;
+        let rawTarget = ev.targetKey ?? null;
+        if (rawTarget && ev.kind === "navigation") {
+          rawTarget = sanitizeReplayUrl(
+            rawTarget,
+            this.allowedQueryParams,
+            this.siteOrigin
+          );
+          if (this.sanitizePathFn) {
+            rawTarget = this.sanitizePathFn(rawTarget);
+          }
+        }
         const cleanTarget = rawTarget
           ? redactPiiText(rawTarget).slice(0, 240)
           : null;
@@ -381,8 +406,8 @@ export class ReplayService {
           batch.platform,
           batch.buildId,
           batch.deviceType,
-          batch.utmCampaign ?? null,
-          batch.utmContent ?? null,
+          cleanUtmCampaign,
+          cleanUtmContent,
           ev.kind,
           cleanTarget,
           cleanSection,
@@ -424,9 +449,13 @@ export class ReplayService {
       const now = new Date();
       const expiresAt = this.computeExpiry(now);
       const datePrefix = now.toISOString().slice(0, 10);
-      const cleanCtaLabel = meta.ctaLabel
-        ? redactPiiText(meta.ctaLabel).slice(0, 120)
-        : null;
+      const cleanVariant = scrubOptTag(meta.variant, 64);
+      const cleanUtmSource = scrubOptTag(meta.utmSource, 80);
+      const cleanUtmMedium = scrubOptTag(meta.utmMedium, 80);
+      const cleanUtmCampaign = scrubOptTag(meta.utmCampaign, 80);
+      const cleanUtmContent = scrubOptTag(meta.utmContent, 80);
+      const cleanUtmTerm = scrubOptTag(meta.utmTerm, 80);
+      const cleanCtaLabel = scrubOptTag(meta.ctaLabel, 120);
       const sanitizedLast = meta.lastPath
         ? sanitizeReplayUrl(
             meta.lastPath,
@@ -437,7 +466,7 @@ export class ReplayService {
       const cleanLastPath = (
         this.sanitizePathFn ? this.sanitizePathFn(sanitizedLast) : sanitizedLast
       ).slice(0, 160);
-      const stage = this.funnelStages.includes(meta.furthestStage)
+      const stage = this.stageRankMap.has(meta.furthestStage)
         ? meta.furthestStage
         : this.funnelStages[0];
       const backend = this.storage.activeBackend();
@@ -461,7 +490,7 @@ export class ReplayService {
           $13, $14, $15, $16, $17,
           $18, $19, $20, $21, $22,
           $23, $24, $25, $26,
-          true, $27, $28, $29, $29, $30
+          false, $27, $28, $29, $29, $30
         )
         ON CONFLICT (session_id) DO UPDATE SET
           duration_ms = GREATEST(${this.tables.qualifiedReplay}.duration_ms, EXCLUDED.duration_ms),
@@ -479,7 +508,6 @@ export class ReplayService {
           last_path = COALESCE(EXCLUDED.last_path, ${this.tables.qualifiedReplay}.last_path),
           country = COALESCE(${this.tables.qualifiedReplay}.country, EXCLUDED.country),
           in_app_browser = COALESCE(${this.tables.qualifiedReplay}.in_app_browser, EXCLUDED.in_app_browser),
-          has_replay = true,
           last_seen_at = EXCLUDED.last_seen_at,
           expires_at = EXCLUDED.expires_at
         RETURNING r2_date_prefix, total_bytes, chunk_count, storage_backend`,
@@ -490,12 +518,12 @@ export class ReplayService {
           meta.platform,
           meta.locale ?? null,
           meta.buildId,
-          meta.variant ?? null,
-          meta.utmSource ?? null,
-          meta.utmMedium ?? null,
-          meta.utmCampaign ?? null,
-          meta.utmContent ?? null,
-          meta.utmTerm ?? null,
+          cleanVariant,
+          cleanUtmSource,
+          cleanUtmMedium,
+          cleanUtmCampaign,
+          cleanUtmContent,
+          cleanUtmTerm,
           meta.deviceType,
           ctx.inAppBrowser,
           meta.viewportW,
@@ -519,6 +547,7 @@ export class ReplayService {
 
       const row = rows[0];
       if (
+        !row ||
         Number(row.chunk_count) >= SESSION_REPLAY_LIMITS.maxChunksPerSession ||
         Number(row.total_bytes) + compressed.length >
           SESSION_REPLAY_LIMITS.maxSessionCompressedBytes
@@ -538,13 +567,19 @@ export class ReplayService {
         total_bytes: number;
       }>(
         `UPDATE ${this.tables.qualifiedReplay}
-         SET chunk_count = GREATEST(chunk_count, $2) + CASE WHEN chunk_count < $2 THEN 0 ELSE 1 END,
-             total_bytes = total_bytes + $3,
+         SET chunk_count = GREATEST(chunk_count, $2),
+             total_bytes = LEAST($5, total_bytes + $3),
              has_replay = true,
              last_seen_at = $4
          WHERE session_id = $1
          RETURNING chunk_count, total_bytes`,
-        [meta.sessionId, meta.seq + 1, compressed.length, now]
+        [
+          meta.sessionId,
+          meta.seq + 1,
+          compressed.length,
+          now,
+          SESSION_REPLAY_LIMITS.maxSessionCompressedBytes,
+        ]
       );
 
       return {
@@ -716,16 +751,21 @@ export class ReplayService {
         [sessionId]
       );
       if (rows.length === 0) return false;
-      await this.db.query(
-        `DELETE FROM ${this.tables.qualifiedHeatmap} WHERE session_id = $1`,
-        [sessionId]
-      );
+      const cleanupTasks: Array<Promise<unknown>> = [
+        this.db.query(
+          `DELETE FROM ${this.tables.qualifiedHeatmap} WHERE session_id = $1`,
+          [sessionId]
+        ),
+      ];
       if (rows[0].storage_backend === "r2") {
-        await this.storage.deleteR2Chunks({
-          sessionId,
-          datePrefix: rows[0].r2_date_prefix,
-        });
+        cleanupTasks.push(
+          this.storage.deleteR2Chunks({
+            sessionId,
+            datePrefix: rows[0].r2_date_prefix,
+          })
+        );
       }
+      await Promise.all(cleanupTasks);
       return true;
     });
   }
@@ -813,28 +853,30 @@ export class ReplayService {
         ]);
 
       const totalSessions = sessionsRes.rows.length;
+      const depths = [0, 10, 25, 50, 75, 90, 100];
+      const depthReached = new Array<number>(depths.length).fill(0);
       let totalClicks = 0;
       let totalRageClicks = 0;
       let totalDeadClicks = 0;
       let sumFold = 0;
-      for (const s of sessionsRes.rows) {
+      for (let i = 0; i < totalSessions; i++) {
+        const s = sessionsRes.rows[i];
         totalClicks += Number(s.click_count);
         totalRageClicks += Number(s.rage_click_count);
         totalDeadClicks += Number(s.dead_click_count);
         sumFold += Number(s.viewport_h);
+        const scroll = Number(s.max_scroll_pct);
+        for (let d = 0; d < depths.length; d++) {
+          if (scroll >= depths[d]) depthReached[d] += 1;
+          else break;
+        }
       }
 
-      const depths = [0, 10, 25, 50, 75, 90, 100];
-      const scrollDepthBands = depths.map((depthPct) => {
-        const reached = sessionsRes.rows.filter(
-          (s) => Number(s.max_scroll_pct) >= depthPct
-        ).length;
-        return {
-          depthPct,
-          sessionsReached: reached,
-          reachPct: roundPct(reached, totalSessions),
-        };
-      });
+      const scrollDepthBands = depths.map((depthPct, idx) => ({
+        depthPct,
+        sessionsReached: depthReached[idx],
+        reachPct: roundPct(depthReached[idx], totalSessions),
+      }));
 
       const clickClusters: HeatmapClickCluster[] = clustersRes.rows.map((r) => ({
         targetKey: String(r.target_key),
@@ -916,7 +958,7 @@ export class ReplayService {
       }
 
       const { rows } = await this.db.query<Record<string, any>>(
-        `SELECT path, platform, device_type, in_app_browser, country, utm_campaign,
+        `SELECT path, platform, device_type,
                 duration_ms, max_scroll_pct, click_count, rage_click_count,
                 dead_click_count, cta_clicked, furthest_stage, has_replay
          FROM ${this.tables.qualifiedReplay}
@@ -927,56 +969,62 @@ export class ReplayService {
       );
 
       const total = rows.length;
-      const bounced = rows.filter(
-        (r) => Number(r.duration_ms) < 5000 && Number(r.click_count) === 0
-      ).length;
-      const ctaClicked = rows.filter((r) => Boolean(r.cta_clicked)).length;
-      const withRage = rows.filter((r) => Number(r.rage_click_count) > 0).length;
-      const withDead = rows.filter((r) => Number(r.dead_click_count) > 0).length;
-      const withReplay = rows.filter((r) => Boolean(r.has_replay)).length;
-
-      const stageCounts: Record<string, number> = {};
-      for (const st of this.funnelStages) stageCounts[st] = 0;
-      for (const r of rows) {
-        const rank = stageRank(
-          String(r.furthest_stage ?? this.funnelStages[0]),
-          this.funnelStages
-        );
-        for (const st of this.funnelStages) {
-          if (rank >= stageRank(st, this.funnelStages)) {
-            stageCounts[st] += 1;
-          }
-        }
-      }
-
+      let bounced = 0;
+      let ctaClicked = 0;
+      let withRage = 0;
+      let withDead = 0;
+      let withReplay = 0;
+      const durations = new Array<number>(total);
+      const scrolls = new Array<number>(total);
+      const stageLen = this.funnelStages.length;
+      const stageCounts = new Array<number>(stageLen).fill(0);
       const byPathMap = new Map<
         string,
-        { visits: number; rage: number; stageCounts: Record<string, number> }
+        { visits: number; rage: number; stageCounts: number[] }
       >();
-      for (const r of rows) {
+      const byDevice: Record<string, number> = {};
+      const byPlatform: Record<string, number> = {};
+
+      for (let i = 0; i < total; i++) {
+        const r = rows[i];
+        const durationMs = Number(r.duration_ms);
+        const maxScroll = Number(r.max_scroll_pct);
+        const clicks = Number(r.click_count);
+        const rage = Number(r.rage_click_count);
+        const dead = Number(r.dead_click_count);
+
+        durations[i] = durationMs;
+        scrolls[i] = maxScroll;
+        if (durationMs < 5000 && clicks === 0) bounced += 1;
+        if (Boolean(r.cta_clicked)) ctaClicked += 1;
+        if (rage > 0) withRage += 1;
+        if (dead > 0) withDead += 1;
+        if (Boolean(r.has_replay)) withReplay += 1;
+
+        const rank =
+          this.stageRankMap.get(
+            String(r.furthest_stage ?? this.funnelStages[0])
+          ) ?? 0;
+        for (let sIdx = 0; sIdx <= rank && sIdx < stageLen; sIdx++) {
+          stageCounts[sIdx] += 1;
+        }
+
         const p = String(r.path);
         let cur = byPathMap.get(p);
         if (!cur) {
-          cur = { visits: 0, rage: 0, stageCounts: {} };
-          for (const st of this.funnelStages) cur.stageCounts[st] = 0;
+          cur = {
+            visits: 0,
+            rage: 0,
+            stageCounts: new Array<number>(stageLen).fill(0),
+          };
           byPathMap.set(p, cur);
         }
         cur.visits += 1;
-        if (Number(r.rage_click_count) > 0) cur.rage += 1;
-        const rank = stageRank(
-          String(r.furthest_stage ?? this.funnelStages[0]),
-          this.funnelStages
-        );
-        for (const st of this.funnelStages) {
-          if (rank >= stageRank(st, this.funnelStages)) {
-            cur.stageCounts[st] += 1;
-          }
+        if (rage > 0) cur.rage += 1;
+        for (let sIdx = 0; sIdx <= rank && sIdx < stageLen; sIdx++) {
+          cur.stageCounts[sIdx] += 1;
         }
-      }
 
-      const byDevice: Record<string, number> = {};
-      const byPlatform: Record<string, number> = {};
-      for (const r of rows) {
         const dev = String(r.device_type || "unknown");
         byDevice[dev] = (byDevice[dev] ?? 0) + 1;
         const plat = String(r.platform || "web");
@@ -991,22 +1039,26 @@ export class ReplayService {
         ctaRatePct: roundPct(ctaClicked, total),
         rageClickSessionPct: roundPct(withRage, total),
         deadClickSessionPct: roundPct(withDead, total),
-        medianDurationSec: Math.round(
-          medianOf(rows.map((r) => Number(r.duration_ms))) / 1000
-        ),
-        medianMaxScrollPct: medianOf(rows.map((r) => Number(r.max_scroll_pct))),
-        funnel: this.funnelStages.map((stage) => ({
+        medianDurationSec: Math.round(medianOf(durations) / 1000),
+        medianMaxScrollPct: medianOf(scrolls),
+        funnel: this.funnelStages.map((stage, idx) => ({
           stage,
-          sessionsReached: stageCounts[stage] ?? 0,
-          pctOfEntry: roundPct(stageCounts[stage] ?? 0, total),
+          sessionsReached: stageCounts[idx] ?? 0,
+          pctOfEntry: roundPct(stageCounts[idx] ?? 0, total),
         })),
-        byPath: [...byPathMap.entries()].map(([p, v]) => ({
-          path: p,
-          visits: v.visits,
-          rage: v.rage,
-          stageCounts: v.stageCounts,
-          heatmapUrl: `${this.siteOrigin}${this.heatmapsPath}?path=${encodeURIComponent(p)}`,
-        })),
+        byPath: [...byPathMap.entries()].map(([p, v]) => {
+          const pathStages: Record<string, number> = {};
+          for (let sIdx = 0; sIdx < stageLen; sIdx++) {
+            pathStages[this.funnelStages[sIdx]] = v.stageCounts[sIdx];
+          }
+          return {
+            path: p,
+            visits: v.visits,
+            rage: v.rage,
+            stageCounts: pathStages,
+            heatmapUrl: `${this.siteOrigin}${this.heatmapsPath}?path=${encodeURIComponent(p)}`,
+          };
+        }),
         byDevice,
         byPlatform,
         replaysUrl: `${this.siteOrigin}${this.replaysPath}`,
@@ -1083,9 +1135,9 @@ export class ReplayService {
     const { session, markers, events } = detail;
     const startMs = new Date(session.startedAt).getTime();
 
-    const timeline: Array<{ at: string; kind: string; detail: string }> = [];
+    const rawTimeline: Array<{ offsetMs: number; kind: string; detail: string }> = [];
     for (const m of markers) {
-      const offsetSec = (new Date(m.createdAt).getTime() - startMs) / 1000;
+      const offsetMs = Math.max(0, new Date(m.createdAt).getTime() - startMs);
       if (
         m.kind === "click" ||
         m.kind === "rage_click" ||
@@ -1093,8 +1145,8 @@ export class ReplayService {
         m.kind === "tap" ||
         m.kind === "rage_tap"
       ) {
-        timeline.push({
-          at: formatClock(offsetSec),
+        rawTimeline.push({
+          offsetMs,
           kind: m.kind,
           detail: friendlyLabel(m.targetKey, m.sectionKey),
         });
@@ -1103,14 +1155,14 @@ export class ReplayService {
         m.kind === "screen_view" ||
         m.kind === "milestone"
       ) {
-        timeline.push({
-          at: formatClock(offsetSec),
+        rawTimeline.push({
+          offsetMs,
           kind: m.kind,
           detail: redactPiiText(m.targetKey || m.sectionKey || m.kind),
         });
       } else if (m.kind === "section_view" && m.sectionKey) {
-        timeline.push({
-          at: formatClock(offsetSec),
+        rawTimeline.push({
+          offsetMs,
           kind: "section_view",
           detail: `${m.sectionKey}${m.dwellMs ? ` (${Math.round(m.dwellMs / 1000)}s)` : ""}`,
         });
@@ -1134,9 +1186,9 @@ export class ReplayService {
       ) {
         if (prevActiveTs !== null && rec.timestamp - prevActiveTs >= IDLE_GAP_MS) {
           idleGapCount += 1;
-          const offsetSec = (prevActiveTs - startMs) / 1000;
-          timeline.push({
-            at: formatClock(offsetSec),
+          const offsetMs = Math.max(0, prevActiveTs - startMs);
+          rawTimeline.push({
+            offsetMs,
             kind: "idle_gap",
             detail: `Paused ${Math.round((rec.timestamp - prevActiveTs) / 1000)}s`,
           });
@@ -1145,7 +1197,12 @@ export class ReplayService {
       }
     }
 
-    timeline.sort((a, b) => a.at.localeCompare(b.at));
+    rawTimeline.sort((a, b) => a.offsetMs - b.offsetMs);
+    const timeline = rawTimeline.slice(0, 120).map((entry) => ({
+      at: formatClock(entry.offsetMs / 1000),
+      kind: entry.kind,
+      detail: entry.detail,
+    }));
 
     const platformTag =
       session.platform === "web"
@@ -1187,50 +1244,100 @@ export class ReplayService {
         startedAt: session.startedAt,
       },
       narrative,
-      timeline: timeline.slice(0, 120),
+      timeline,
       replayUrl: `${this.siteOrigin}${this.replaysPath}?session=${encodeURIComponent(session.sessionId)}`,
       heatmapUrl: `${this.siteOrigin}${this.heatmapsPath}?path=${encodeURIComponent(session.path)}`,
     };
   }
 
-  async purgeExpiredReplays(): Promise<{
+  async purgeExpiredReplays(options?: {
+    sessionBatchSize?: number;
+    heatmapBatchSize?: number;
+    maxBatches?: number;
+  }): Promise<{
     deletedSessions: number;
     deletedHeatmapEvents: number;
   }> {
-    return this.wrapDbCall(async () => {
-      const expired = await this.db.query<{
-        session_id: string;
-        r2_date_prefix: string;
-        storage_backend: string;
-      }>(
-        `SELECT session_id, r2_date_prefix, storage_backend
-         FROM ${this.tables.qualifiedReplay}
-         WHERE expires_at <= now()
-         LIMIT 500`
-      );
+    const sessionBatchSize = Math.max(
+      1,
+      Math.min(2000, Math.round(options?.sessionBatchSize ?? 500))
+    );
+    const heatmapBatchSize = Math.max(
+      1,
+      Math.min(20_000, Math.round(options?.heatmapBatchSize ?? 5000))
+    );
+    const maxBatches = Math.max(
+      1,
+      Math.min(100, Math.round(options?.maxBatches ?? 10))
+    );
 
-      for (const row of expired.rows) {
-        if (row.storage_backend === "r2") {
-          await this.storage
-            .deleteR2Chunks({
-              sessionId: row.session_id,
-              datePrefix: row.r2_date_prefix,
-            })
-            .catch(() => {});
+    return this.wrapDbCall(async () => {
+      let deletedSessions = 0;
+      let deletedHeatmapEvents = 0;
+
+      // Batch-purge expired replay sessions so R2 objects are never orphaned and DB locks stay tiny.
+      for (let batch = 0; batch < maxBatches; batch++) {
+        const expired = await this.db.query<{
+          session_id: string;
+          r2_date_prefix: string;
+          storage_backend: string;
+        }>(
+          `SELECT session_id, r2_date_prefix, storage_backend
+           FROM ${this.tables.qualifiedReplay}
+           WHERE expires_at <= now()
+           ORDER BY expires_at ASC
+           LIMIT $1`,
+          [sessionBatchSize]
+        );
+        if (expired.rows.length === 0) break;
+
+        const r2Rows = expired.rows.filter((r) => r.storage_backend === "r2");
+        if (r2Rows.length > 0) {
+          let idx = 0;
+          const workers = Array.from(
+            { length: Math.min(PURGE_R2_CONCURRENCY, r2Rows.length) },
+            async () => {
+              while (idx < r2Rows.length) {
+                const row = r2Rows[idx++];
+                await this.storage
+                  .deleteR2Chunks({
+                    sessionId: row.session_id,
+                    datePrefix: row.r2_date_prefix,
+                  })
+                  .catch(() => {});
+              }
+            }
+          );
+          await Promise.all(workers);
         }
+
+        const ids = expired.rows.map((r) => r.session_id);
+        const delSessions = await this.db.query(
+          `DELETE FROM ${this.tables.qualifiedReplay}
+           WHERE session_id = ANY($1::text[])`,
+          [ids]
+        );
+        deletedSessions += delSessions.rowCount ?? ids.length;
+        if (expired.rows.length < sessionBatchSize) break;
       }
 
-      const delSessions = await this.db.query(
-        `DELETE FROM ${this.tables.qualifiedReplay} WHERE expires_at <= now()`
-      );
-      const delEvents = await this.db.query(
-        `DELETE FROM ${this.tables.qualifiedHeatmap} WHERE expires_at <= now()`
-      );
+      // Batch-purge expired heatmap events using bounded PK subquery to prevent table locks.
+      for (let batch = 0; batch < maxBatches; batch++) {
+        const delEvents = await this.db.query(
+          `DELETE FROM ${this.tables.qualifiedHeatmap}
+           WHERE id IN (
+             SELECT id FROM ${this.tables.qualifiedHeatmap}
+             WHERE expires_at <= now()
+             LIMIT $1
+           )`,
+          [heatmapBatchSize]
+        );
+        const count = delEvents.rowCount ?? 0;
+        deletedHeatmapEvents += count;
+        if (count < heatmapBatchSize) break;
+      }
 
-      return {
-        deletedSessions: delSessions.rowCount ?? 0,
-        deletedHeatmapEvents: delEvents.rowCount ?? 0,
-      };
+      return { deletedSessions, deletedHeatmapEvents };
     });
   }
 
@@ -1253,13 +1360,18 @@ export class ReplayService {
 
     const intervalMs = options?.intervalMs ?? 6 * 60 * 60 * 1000;
     const initialDelayMs = options?.initialDelayMs ?? 60_000;
+    let running = false;
 
     const run = async () => {
+      if (running) return;
+      running = true;
       try {
         const res = await this.purgeExpiredReplays();
         options?.onPurge?.(res);
       } catch (err) {
         options?.onError?.(err);
+      } finally {
+        running = false;
       }
     };
 
