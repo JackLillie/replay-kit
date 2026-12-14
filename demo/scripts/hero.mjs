@@ -1,8 +1,9 @@
 // Records the README clip from the running demo. Usage: node demo/scripts/hero.mjs <outDir>
 // One story in four shots:
-//  1. close on the player: a visitor clicks a tag that does nothing, types a promo code and
-//     hammers "Apply code" (double speed, then normal speed for the hammering);
-//  2. the whole replay screen, paused on the rage click, with its timeline and event log;
+//  1. the replay screen: a visitor clicks a tag that does nothing (the whole screen, so the
+//     first frame reads as the tool), then close on the player while they type a promo code
+//     and hammer "Apply code" (double speed, then normal speed for the hammering);
+//  2. the whole replay screen again, paused on the rage click, with its timeline and event log;
 //  3. the same page as a heatmap;
 //  4. what the MCP server says about that visit.
 import fs from "node:fs";
@@ -24,19 +25,23 @@ const card = `<!doctype html><html><head><meta charset="utf-8"><style>
 @font-face { font-family: "Archivo"; src: url(data:font/woff2;base64,${font}) format("woff2"); font-weight: 100 900; font-stretch: 62% 125%; }
 * { box-sizing: border-box; margin: 0; }
 body { width: ${W}px; height: ${H}px; background: #E2E6EA; color: #14181C; font-family: "Archivo", sans-serif; padding: 10px; -webkit-font-smoothing: antialiased; }
-main { height: 100%; background: #fff; border: 1px solid #B9C0C7; padding: 34px 78px; }
-h1 { font-size: 50px; line-height: 1.04; font-weight: 750; font-stretch: 76%; }
-.call { margin-top: 16px; padding-bottom: 14px; border-bottom: 1px solid #14181C; font: 21px/1.4 ui-monospace, Menlo, monospace; color: #4A535C; }
-.say { margin-top: 16px; font-size: 24px; line-height: 1.4; max-width: 46em; }
+main { height: 100%; background: #fff; border: 1px solid #B9C0C7; padding: 44px 56px; display: grid; grid-template-columns: 330px minmax(0, 1fr); column-gap: 52px; align-content: center; }
+h1 { font-size: 56px; line-height: 1.02; font-weight: 750; font-stretch: 76%; }
+.call { margin-top: 22px; padding-top: 16px; border-top: 1px solid #14181C; font: 20px/1.45 ui-monospace, Menlo, monospace; color: #4A535C; }
+.say { font-size: 23px; line-height: 1.4; }
 table { margin-top: 16px; width: 100%; border-collapse: collapse; font: 21px/1.3 ui-monospace, Menlo, monospace; }
 td { padding: 5px 34px 5px 0; border-bottom: 1px solid #D9DDE1; white-space: nowrap; }
 td:last-child { width: 100%; }
 .k { color: #77818B; } .r { color: #C8281E; font-weight: 600; } .d { color: #A8590A; font-weight: 600; }
 </style></head><body><main>
+<div>
 <h1>Your AI editor can read the same visit.</h1>
-<p class="call">MCP tools/call inspect_replay returned:</p>
+<p class="call">MCP tools/call<br>inspect_replay<br>returned:</p>
+</div>
+<div>
 <p class="say">${esc(answer.narrative)}</p>
 <table>${shown.map((t) => `<tr><td class="k">${esc(t.at)}</td><td class="${t.kind === "rage_click" ? "r" : t.kind === "dead_click" ? "d" : ""}">${esc(t.kind)}</td><td>${esc(t.detail)}</td></tr>`).join("")}</table>
+</div>
 </main></body></html>`;
 
 const { server, origin } = await serve();
@@ -65,19 +70,32 @@ try {
     const [m, sec] = el.textContent.split("/")[1].trim().split(":").map(Number);
     return (m * 60 + sec) * 1000;
   });
-  await page.mouse.click(deadBox.x + deadBox.width / 2 - (1500 / totalMs) * box.width, box.y + box.height * 0.5);
+  await page.mouse.click(deadBox.x + deadBox.width / 2 - (1300 / totalMs) * box.width, box.y + box.height * 0.5);
   await page.mouse.move(W - 40, H - 20); await sleep(500);
 
-  // Shot 1: close on the player alone: its address bar, the recorded page and the transport bar.
+  // Shot 1, close part: the player alone, with its address bar, the recorded page and the transport bar.
   const close = await page.evaluate(() => {
     const top = document.querySelector(".rk-deck-bar").getBoundingClientRect();
     const bar = document.querySelector(".rk-transport").getBoundingClientRect();
     return { x: Math.round(top.left), y: Math.round(top.top), width: Math.round(top.width), height: Math.round(bar.bottom - top.top) };
   });
   closeBox = close;
+  const cdp = await ctx.newCDPSession(page);
+  cdp.on("Page.screencastFrame", async (f) => {
+    const file = nextFile();
+    fs.writeFileSync(file, Buffer.from(f.data, "base64"));
+    shots.push({ file, wall: Date.now() });
+    try { await cdp.send("Page.screencastFrameAck", { sessionId: f.sessionId }); } catch {}
+  });
+  const startCamera = () => cdp.send("Page.startScreencast", { format: "jpeg", quality: 92, maxWidth: W, maxHeight: H, everyNthFrame: 1 });
+  // Shot 1 opens on the whole screen for a second: the dead click lands, its row lights up in the log.
   await page.getByRole("button", { name: "Play" }).click();
   await page.mouse.move(W - 40, H - 20);
   await page.getByRole("button", { name: "Pause" }).waitFor({ timeout: 5000 });
+  await startCamera();
+  await page.waitForFunction(() => /Dead click/.test(document.querySelector(".rk-log tr.rk-current")?.textContent ?? ""), null, { timeout: 8000, polling: 40 });
+  await sleep(450);
+  await cdp.send("Page.stopScreencast");
   let slowed = false, endAt = 0;
   for (;;) {
     const file = nextFile();
@@ -98,15 +116,8 @@ try {
   }
 
   // Shot 2: cut to the whole screen, paused on the rage click.
-  const cdp = await ctx.newCDPSession(page);
-  cdp.on("Page.screencastFrame", async (f) => {
-    const file = nextFile();
-    fs.writeFileSync(file, Buffer.from(f.data, "base64"));
-    shots.push({ file, wall: Date.now() });
-    try { await cdp.send("Page.screencastFrameAck", { sessionId: f.sessionId }); } catch {}
-  });
   let cutFrom = Date.now();
-  await cdp.send("Page.startScreencast", { format: "jpeg", quality: 92, maxWidth: W, maxHeight: H, everyNthFrame: 1 });
+  await startCamera();
   await page.getByRole("button", { name: "Pause" }).click();
   const rageRow = page.locator(".rk-log tbody tr", { hasText: "Rage click" }).first();
   await rageRow.scrollIntoViewIfNeeded();
@@ -114,7 +125,7 @@ try {
   await page.mouse.move(W - 40, H - 20);
   await sleep(450);
   cuts.push([cutFrom, Date.now()]);
-  await sleep(1500);
+  await sleep(2200);
 
   // Shot 3: the same page as a heatmap. The frames while its page preview loads are dropped.
   cutFrom = Date.now();

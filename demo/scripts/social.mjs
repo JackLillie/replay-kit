@@ -44,8 +44,8 @@ try {
     const email = doc.querySelector('[data-track-id="email-input"]');
     const labelOf = (field) => doc.querySelector(`label[for="${field.id}"]`) ?? field;
     const top = labelOf(code).getBoundingClientRect().top - 12;
-    // Run to just under the next label, so neither it nor the number beside it is cut through.
-    const bottom = labelOf(email).getBoundingClientRect().bottom - 1;
+    // End under the button and the number beside it, above the next label's text.
+    const bottom = btn.getBoundingClientRect().bottom + 24;
     // What the two problem elements are called on the page itself.
     const names = keys.map((k) => { try { return doc.querySelector(k)?.textContent.trim() || null; } catch { return null; } });
     // The same numbers the dashboard prints beside the page.
@@ -61,7 +61,7 @@ try {
   const crop = (await shot.screenshot({ clip })).toString("base64");
   await shotCtx.close();
   const CROP_W = 430, CROP_H = Math.round((CROP_W * clip.height) / clip.width);
-  const note = (m, name) => `${name ? `on “${name}”, ` : ""}${fmt(m.sec)}`;
+  const note = (m, name, what = "") => `${name ? `on ${what ? "the " : ""}“${name}”${what ? ` ${what}` : ""}, ` : ""}${fmt(m.sec)}`;
 
   // 2. The card.
   const html = `<!doctype html><html><head><meta charset="utf-8"><style>
@@ -71,9 +71,9 @@ body { width: 1280px; height: 640px; background: #E9ECEF; color: #14181C; font-f
 .copy { position: absolute; left: 56px; top: 34px; width: 660px; }
 h1 { font-size: 124px; line-height: 0.95; font-weight: 800; font-stretch: 70%; letter-spacing: -0.012em; }
 .line { margin-top: 14px; font-size: 42px; line-height: 1.1; font-weight: 600; letter-spacing: -0.005em; }
-.sub { margin-top: 12px; font-size: 28px; line-height: 1.22; color: #2A3138; font-weight: 450; }
+.sub { margin-top: 12px; font-size: 30px; line-height: 1.22; color: #14181C; font-weight: 480; }
 .side { position: absolute; right: 56px; top: 38px; width: ${CROP_W + 30}px; background: #fff; border: 1px solid #B9C0C7; padding: 8px 14px 10px; }
-.side .what { height: 34px; display: flex; align-items: center; font-size: 21px; color: #77818B; }
+.side .what { height: 34px; display: flex; align-items: center; font-size: 22px; color: #4A535C; }
 .crop { width: ${CROP_W}px; height: ${CROP_H}px; overflow: hidden; }
 .crop img { display: block; width: ${CROP_W}px; height: ${CROP_H}px; }
 .top1 { display: flex; align-items: center; gap: 12px; margin-top: 6px; padding-top: 9px; border-top: 2px solid #D9DDE1; font-size: 23px; font-weight: 480; }
@@ -83,7 +83,7 @@ h1 { font-size: 124px; line-height: 0.95; font-weight: 800; font-stretch: 70%; l
 .tape { position: absolute; left: 56px; right: 56px; bottom: 40px; background: #fff; border: 1px solid #B9C0C7; padding: 12px 28px 16px 24px; }
 .grid { display: grid; grid-template-columns: 200px 1fr; }
 .labels { padding-top: 0; }
-.labels .what { height: 38px; display: flex; align-items: flex-start; padding-top: 6px; font-size: 21px; color: #77818B; }
+.labels .what { height: 38px; display: flex; align-items: flex-start; padding-top: 5px; font-size: 22px; color: #4A535C; white-space: nowrap; }
 .label { height: 46px; display: flex; align-items: center; font-size: 28px; font-weight: 480; }
 .track { position: relative; }
 .ruler { position: relative; height: 38px; font-size: 21px; color: #77818B; font-variant-numeric: tabular-nums; }
@@ -115,7 +115,7 @@ h1 { font-size: 124px; line-height: 0.95; font-weight: 800; font-stretch: 70%; l
     <div class="ruler">${ruler.filter((t) => (t * 1000) / total < 0.93).map((t) => `<span style="left:${((t * 1000) / total) * 100}%">${fmt(t)}</span>`).join("")}<span class="end">${fmt(total / 1000)}</span></div>
     ${LANES.map(([k]) => `<div class="lane">${marks.filter((m) => m.lane === k).map((m) => `<i class="tick ${k}" style="left:${m.pct}%"></i>`).join("")}${
       k === "rage" && rage ? `<span class="note rage" style="right:calc(${100 - rage.pct}% + 22px)">${note(rage, found.names[0])}</span>` : ""}${
-      k === "dead" && dead ? `<span class="note dead" style="left:calc(${dead.pct}% + 22px)">${note(dead, found.names[1])}</span>` : ""}</div>`).join("")}
+      k === "dead" && dead ? `<span class="note dead" style="left:calc(${dead.pct}% + 22px)">${note(dead, found.names[1], "tag")}</span>` : ""}</div>`).join("")}
   </div>
 </div></div>
 </body></html>`;

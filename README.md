@@ -2,9 +2,9 @@
 
 Session replays and heatmaps in your own Postgres. No third-party script. Ask your AI editor why users drop off.
 
-![A recorded visit replays close up: the visitor clicks a tag that does nothing, types a promo code and clicks Apply five times. Then the whole replay screen paused on the rage click, the same page as a heatmap, and the MCP server's answer about that visit.](./assets/hero.gif)
+![The replay screen plays a recorded visit: the visitor clicks a tag that does nothing, types a promo code and clicks Apply five times. The screen pauses on the rage click, then shows the same page as a heatmap and the MCP server's answer about that visit.](./assets/hero.gif)
 
-One recorded visit to the demo shop: a click on a tag that does nothing, a promo code that is refused, five clicks on Apply. Then the whole replay screen, the same page as a heatmap, and what the MCP server tells your AI editor about that visit.
+One recorded visit to the demo shop, played back: a click on a tag that does nothing, a promo code that is refused, five clicks on Apply. Then the same page as a heatmap, and what the MCP server tells your AI editor about that visit.
 
 What you install:
 
