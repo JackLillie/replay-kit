@@ -127,7 +127,7 @@ function DemoApp() {
   const onDashboards = tab !== "sandbox";
 
   return (
-    <div className="demo-shell">
+    <div className={BARE ? "demo-shell demo-bare" : "demo-shell"}>
       <header className="demo-bar" hidden={BARE}>
         <div className="demo-id">
           <span className="demo-wordmark">replay-kit</span>
@@ -171,18 +171,11 @@ function DemoApp() {
         <div className="demo-site">
           <div className="demo-brief">
             <p>
-              <strong>Cairn Topo is a made-up shop.</strong> Everything you do on
-              it is recorded by <code>replay-kit/web</code> into this tab’s
-              memory. Click a “GPX v2” tag (it does nothing: a dead click), or
-              hammer “Apply code” with a wrong code (a rage click).
+              <strong>Cairn Topo is a made-up shop.</strong> What you do on it is
+              recorded by <code>replay-kit/web</code> into this tab’s memory.
+              Click a “GPX v2” tag (nothing happens: a dead click), hammer “Apply
+              code” with a wrong code (a rage click), then open step 2.
             </p>
-            <button
-              type="button"
-              className="demo-go"
-              onClick={() => void switchTab("replays", true)}
-            >
-              Watch my session
-            </button>
           </div>
           <iframe
             key={sandboxKey}

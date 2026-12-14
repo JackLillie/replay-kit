@@ -20,7 +20,9 @@ All notable changes to `replay-kit` are documented in this file.
 - **UI (`replay-kit/ui`)**: Redesigned both dashboards. Sessions are a table, the recorded page fills the pane, and every event sits on a five-lane timeline (clicks, rage clicks, dead clicks, pages and sections, funnel steps) with a log that follows playback. Light theme by default, `theme="dark"` available; `accentColor` is optional and defaults to the text colour. The heatmap preview scales to fit its pane, has a colour key, and draws rage and dead clicks above ordinary clicks. Layout holds at 390px.
 - **Event times**: Each click and funnel event now carries `tMs`, its time since the visit started. The server dates events and the session start from it, so events no longer bunch at the moment their batch arrived. Older clients that send no `tMs` behave as before. No schema change.
 - **Clock alignment**: The recorder writes one `rk-clock` custom event so the dashboard can line the timeline up with the recording.
-- **Player**: Areas with the class `rr-block` are shaded in replays so hidden fields read as hidden.
+- **Player**: Blocked areas (`data-replay-block`, `.rr-block`) are shaded and labelled "Hidden from the recording". The replayed pointer is an arrow with a ring on each click and a red ring during a rage click. The timeline has a "Recording" lane showing which part of the visit has video.
+- **Heatmap**: Opens on the viewer's own screen size. Rage and dead clicks get a solid pin. The five most clicked elements are numbered on the page and in the table. Clicks on elements that are not in the previewed state of the page are counted but no longer drawn at stale coordinates.
+- **Capture (`replay-kit/web`)**: A click on a `<label>` is counted once. Browsers fire a second click on the label's control, which used to double the count.
 
 ### Build, Tests, and Packaging
 - **Build**: Switched `scripts/build.mjs` to invoke `typescript/bin/tsc` via `process.execPath` for cross-platform builds and enabled minification/tree-shaking across entry bundles.

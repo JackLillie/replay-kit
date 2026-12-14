@@ -5,7 +5,7 @@ import {
   type HeatmapSummaryResult,
   type ViewportBucket,
 } from "../core";
-import { humanizeKey, prettyTarget } from "./helpers";
+import { prettyTarget } from "./helpers";
 import {
   MonitorIcon,
   RefreshIcon,
@@ -51,6 +51,7 @@ export function HeatmapDashboard(props: HeatmapDashboardProps) {
   const [error, setError] = useState<string | null>(null);
   const [iframeDocHeight, setIframeDocHeight] = useState(1800);
   const [fit, setFit] = useState(1);
+  const [offPage, setOffPage] = useState(0);
 
   const mountedRef = useRef(true);
   const stageRef = useRef<HTMLDivElement | null>(null);
@@ -65,6 +66,13 @@ export function HeatmapDashboard(props: HeatmapDashboardProps) {
   getAuthHeadersRef.current = ctx.getAuthHeaders;
 
   const preset = HEATMAP_VIEWPORT_PRESETS[viewport];
+
+  // Start on the screen size the viewer is using themselves.
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const w = window.innerWidth;
+    setViewport(w >= 1024 ? "desktop" : w >= 700 ? "tablet" : "mobile");
+  }, []);
 
   // Clean up timers, in-flight requests, and canvas GPU backing buffer on unmount.
   useEffect(() => {
@@ -191,6 +199,7 @@ export function HeatmapDashboard(props: HeatmapDashboardProps) {
       { left: number; top: number; width: number; height: number } | null
     >();
 
+    let missing = 0;
     const resolvePoint = (
       pt: HeatmapSummaryResult["points"][number]
     ): { x: number; y: number } | null => {
@@ -224,6 +233,10 @@ export function HeatmapDashboard(props: HeatmapDashboardProps) {
             y: cached.top + cached.height * ry,
           };
         }
+        // The element is not in this view of the page (a later step, a dialog).
+        // Plotting it by old page coordinates would put it somewhere wrong.
+        missing += 1;
+        return null;
       }
       if (pt.pageXRatio !== null && pt.pageY !== null) {
         return { x: pt.pageXRatio * width, y: pt.pageY };
@@ -236,6 +249,7 @@ export function HeatmapDashboard(props: HeatmapDashboardProps) {
     const weight = (kind: string) =>
       kind === "rage_click" || kind === "rage_tap" ? 2 : kind === "dead_click" ? 1 : 0;
     const ordered = [...data.points].sort((a, b) => weight(a.kind) - weight(b.kind));
+    const problems: Array<{ x: number; y: number; rage: boolean }> = [];
     for (const pt of ordered) {
       const pos = resolvePoint(pt);
       if (!pos) continue;
@@ -264,7 +278,37 @@ export function HeatmapDashboard(props: HeatmapDashboardProps) {
       drawCtx.beginPath();
       drawCtx.arc(pos.x, pos.y, radius, 0, Math.PI * 2);
       drawCtx.fill();
+      if (weight(pt.kind) > 0) problems.push({ ...pos, rage: weight(pt.kind) === 2 });
     }
+    // Problem clicks also get a solid pin, so they never blend into the clicks under them.
+    for (const p of problems) {
+      drawCtx.beginPath();
+      drawCtx.arc(p.x, p.y, 6, 0, Math.PI * 2);
+      drawCtx.fillStyle = p.rage ? "#C8281E" : "#E08E0B";
+      drawCtx.fill();
+      drawCtx.lineWidth = 2;
+      drawCtx.strokeStyle = "#FFFFFF";
+      drawCtx.stroke();
+    }
+    // Number the five most clicked elements, matching the table beside the page.
+    if (doc) {
+      drawCtx.font = "600 11px system-ui, sans-serif";
+      drawCtx.textAlign = "center";
+      drawCtx.textBaseline = "middle";
+      data.clickClusters.slice(0, 5).forEach((c, i) => {
+        const rect = rectCache.get(c.targetKey);
+        if (!rect) return;
+        const x = Math.max(10, rect.left + 1);
+        const y = Math.max(10, rect.top + 1);
+        drawCtx.fillStyle = "#14181C";
+        drawCtx.fillRect(x - 9, y - 9, 18, 18);
+        drawCtx.fillStyle = "#FFFFFF";
+        drawCtx.fillText(String(i + 1), x, y + 0.5);
+      });
+      drawCtx.textAlign = "start";
+      drawCtx.textBaseline = "alphabetic";
+    }
+    setOffPage((prev) => (prev === missing ? prev : missing));
 
     if (data.avgFoldPx > 0 && data.avgFoldPx < height) {
       drawCtx.save();
@@ -385,7 +429,7 @@ export function HeatmapDashboard(props: HeatmapDashboardProps) {
 
         <div className="rk-toolbar-right">
           {data ? (
-            <>
+            <span className="rk-toolbar-stats">
               <span>
                 {data.totalSessions} {data.totalSessions === 1 ? "session" : "sessions"}
               </span>
@@ -396,7 +440,7 @@ export function HeatmapDashboard(props: HeatmapDashboardProps) {
               <span className={data.totalDeadClicks > 0 ? "rk-dead" : ""}>
                 {data.totalDeadClicks} dead
               </span>
-            </>
+            </span>
           ) : null}
           <button type="button" className="rk-btn" onClick={() => void loadHeatmap()}>
             <RefreshIcon size={13} />
@@ -476,11 +520,11 @@ export function HeatmapDashboard(props: HeatmapDashboardProps) {
               Clicks
             </li>
             <li>
-              <span className="rk-swatch" style={{ background: "#C8281E" }} />
+              <span className="rk-swatch-pin" style={{ background: "#C8281E" }} />
               Rage clicks
             </li>
             <li>
-              <span className="rk-swatch" style={{ background: "#E08E0B" }} />
+              <span className="rk-swatch-pin" style={{ background: "#E08E0B" }} />
               Dead clicks
             </li>
             <li>
@@ -516,6 +560,15 @@ export function HeatmapDashboard(props: HeatmapDashboardProps) {
                 </tbody>
               </table>
 
+              {offPage > 0 ? (
+                <p className="rk-side-note">
+                  {offPage} {offPage === 1 ? "click was" : "clicks were"} on
+                  something that is not in this view of the page (a later step
+                  or a dialog), so {offPage === 1 ? "it is" : "they are"} counted
+                  below but not drawn.
+                </p>
+              ) : null}
+
               <h2 className="rk-side-title">Most clicked</h2>
               {data.clickClusters.length === 0 ? (
                 <div className="rk-empty">
@@ -531,7 +584,7 @@ export function HeatmapDashboard(props: HeatmapDashboardProps) {
                     </tr>
                   </thead>
                   <tbody>
-                    {data.clickClusters.slice(0, 15).map((c) => {
+                    {data.clickClusters.slice(0, 15).map((c, i) => {
                       const el = prettyTarget(c.targetKey);
                       return (
                         <tr key={c.targetKey}>
@@ -539,6 +592,7 @@ export function HeatmapDashboard(props: HeatmapDashboardProps) {
                             className={el.isSelector ? "rk-wrap rk-code" : "rk-wrap"}
                             title={c.targetKey}
                           >
+                            {i < 5 ? <span className="rk-rank">{i + 1}</span> : null}
                             {el.text}
                           </td>
                           <td className="rk-num" style={{ whiteSpace: "nowrap" }}>
@@ -571,7 +625,7 @@ export function HeatmapDashboard(props: HeatmapDashboardProps) {
                     <tbody>
                       {data.sections.map((s) => (
                         <tr key={s.sectionKey}>
-                          <td className="rk-wrap">{humanizeKey(s.sectionKey)}</td>
+                          <td className="rk-wrap">{s.sectionKey}</td>
                           <td className="rk-num">{Math.round(s.reachPct)}%</td>
                           <td className="rk-num">
                             {(s.avgDwellMs / 1000).toFixed(1)}s

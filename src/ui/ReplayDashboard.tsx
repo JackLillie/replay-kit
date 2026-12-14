@@ -33,7 +33,10 @@ export interface ReplayDashboardProps {
   accentColor?: string;
 }
 
-const TAPE_LANES: ReadonlyArray<{ lane: EventLane; label: string }> = [
+type TapeLane = EventLane | "recording";
+
+const TAPE_LANES: ReadonlyArray<{ lane: TapeLane; label: string }> = [
+  { lane: "recording", label: "Recording" },
   { lane: "click", label: "Clicks" },
   { lane: "rage", label: "Rage clicks" },
   { lane: "dead", label: "Dead clicks" },
@@ -100,10 +103,11 @@ export function ReplayDashboard(props: ReplayDashboardProps) {
   const [currentTimeMs, setCurrentTimeMs] = useState(0);
   const [totalTimeMs, setTotalTimeMs] = useState(0);
   const [activeUrl, setActiveUrl] = useState<string>("");
+  const [filtersOpen, setFiltersOpen] = useState(false);
 
   const mountedRef = useRef(true);
   const rootRef = useRef<HTMLDivElement | null>(null);
-  const logPaneRef = useRef<HTMLElement | null>(null);
+  const logPaneRef = useRef<HTMLDivElement | null>(null);
   const stageWrapRef = useRef<HTMLDivElement | null>(null);
   const playerMountRef = useRef<HTMLDivElement | null>(null);
   const replayerRef = useRef<any>(null);
@@ -316,6 +320,7 @@ export function ReplayDashboard(props: ReplayDashboardProps) {
           // Blocked elements arrive as empty boxes; shade them so they read as hidden, not broken.
           insertStyleRules: [
             "[data-replay-block], .rr-block { background: #E6EAEE !important; outline: 1px dashed #77818B; outline-offset: -1px; }",
+            "[data-replay-block]::before, .rr-block::before { content: 'Hidden from the recording'; display: block; padding: 7px 9px; font: 12px/1.3 system-ui, sans-serif; color: #4A535C; }",
           ],
           mouseTail: { strokeStyle: trailColor || "#14181C", lineWidth: 2 },
         });
@@ -332,8 +337,13 @@ export function ReplayDashboard(props: ReplayDashboardProps) {
           if (!stage || !wrapper) return;
           const vw = detail.session.viewportW || 1280;
           const vh = detail.session.viewportH || 800;
-          const availW = Math.max(80, stage.clientWidth - 32);
-          const availH = Math.max(80, stage.clientHeight - 32);
+          const stacked =
+            typeof window.matchMedia === "function" &&
+            window.matchMedia("(max-width: 900px)").matches;
+          const availW = Math.max(80, stage.clientWidth - (stacked ? 0 : 32));
+          const availH = stacked
+            ? Math.max(200, window.innerHeight * 0.62)
+            : Math.max(80, stage.clientHeight - 32);
           const scale = Math.max(0.1, Math.min(availW / vw, availH / vh, 1));
           wrapper.style.transform = `scale(${scale})`;
           wrapper.style.transformOrigin = "top left";
@@ -512,33 +522,59 @@ export function ReplayDashboard(props: ReplayDashboardProps) {
     return tMs - (sync.timestamp - first);
   }, [detail]);
 
-  const markerPins = useMemo(() => {
-    if (!detail || totalTimeMs <= 0) return [];
-    const startMs =
-      new Date(detail.session.startedAt).getTime() + clockShiftMs;
+  // Everything on screen runs on one clock: time since the visit started.
+  const visitEvents = useMemo(() => {
+    if (!detail) return [];
+    const startMs = new Date(detail.session.startedAt).getTime();
     return detail.markers
-      .map((m) => {
-        const offsetMs = Math.max(
-          0,
-          new Date(m.createdAt).getTime() - startMs
-        );
-        return {
-          ...m,
-          offsetMs,
-          pct: Math.min(100, (offsetMs / totalTimeMs) * 100),
-        };
-      })
-      .filter((m) => m.kind !== "scroll");
-  }, [clockShiftMs, detail, totalTimeMs]);
+      .filter((m) => m.kind !== "scroll")
+      .map((m) => ({
+        ...m,
+        offsetMs: Math.max(0, new Date(m.createdAt).getTime() - startMs),
+      }));
+  }, [detail]);
+
+  const hasRecording = Boolean(detail && detail.events.length >= 2);
+  const session = detail?.session ?? null;
+  const recordedFromMs = hasRecording ? Math.max(0, clockShiftMs) : 0;
+  const recordedToMs = hasRecording ? recordedFromMs + totalTimeMs : 0;
+  const visitTotalMs = Math.max(
+    session?.durationMs ?? 0,
+    recordedToMs,
+    visitEvents.length > 0 ? visitEvents[visitEvents.length - 1].offsetMs : 0,
+    1
+  );
+  const visitNowMs = hasRecording ? recordedFromMs + currentTimeMs : 0;
+  const toPct = (ms: number) => Math.min(100, Math.max(0, (ms / visitTotalMs) * 100));
+
+  const markerPins = useMemo(
+    () =>
+      visitEvents.map((m) => ({
+        ...m,
+        pct: Math.min(100, Math.max(0, (m.offsetMs / visitTotalMs) * 100)),
+      })),
+    [visitEvents, visitTotalMs]
+  );
 
   const currentMarkerId = useMemo(() => {
+    if (!hasRecording) return null;
     let found: string | number | null = null;
     for (const m of markerPins) {
-      if (m.offsetMs <= currentTimeMs + 150) found = m.id;
+      if (m.offsetMs <= visitNowMs + 150) found = m.id;
       else break;
     }
     return found;
-  }, [currentTimeMs, markerPins]);
+  }, [hasRecording, markerPins, visitNowMs]);
+
+  // A rage click is happening around the playhead: ring the replayed pointer in red.
+  const rageNow =
+    hasRecording &&
+    markerPins.some(
+      (m) =>
+        eventLane(m.kind) === "rage" &&
+        visitNowMs >= m.offsetMs - 300 &&
+        visitNowMs <= m.offsetMs + 900
+    );
 
   // Keep the current event in view in the log, without moving the page itself.
   useEffect(() => {
@@ -551,127 +587,143 @@ export function ReplayDashboard(props: ReplayDashboardProps) {
     const rowBox = row.getBoundingClientRect();
     const top = rowBox.top - paneBox.top + pane.scrollTop;
     const bottom = top + rowBox.height;
-    if (top < pane.scrollTop + 8) pane.scrollTop = Math.max(0, top - 8);
+    if (top < pane.scrollTop + 36) pane.scrollTop = Math.max(0, top - 36);
     else if (bottom > pane.scrollTop + pane.clientHeight - 40) {
       // Leave a row of context below the current event.
       pane.scrollTop = bottom - pane.clientHeight + 40;
     }
   }, [currentMarkerId]);
 
-  const marks = useMemo(() => rulerMarks(totalTimeMs), [totalTimeMs]);
-  const playedPct =
-    totalTimeMs > 0 ? Math.min(100, (currentTimeMs / totalTimeMs) * 100) : 0;
-  const hasRecording = Boolean(detail && detail.events.length >= 2);
-  const session = detail?.session ?? null;
+  const marks = useMemo(() => rulerMarks(visitTotalMs), [visitTotalMs]);
+  const playedPct = toPct(visitNowMs);
+  const seekVisit = (visitMs: number) => seekTo(visitMs - recordedFromMs);
 
   const seekFromPointer = (e: React.MouseEvent<HTMLDivElement>) => {
     const rect = e.currentTarget.getBoundingClientRect();
-    if (rect.width <= 0 || totalTimeMs <= 0) return;
+    if (rect.width <= 0 || !hasRecording) return;
     const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
-    seekTo(ratio * totalTimeMs);
+    seekVisit(ratio * visitTotalMs);
   };
+
+  const activeFilters =
+    (pathFilter ? 1 : 0) +
+    (stageFilter !== "all" ? 1 : 0) +
+    (deviceFilter ? 1 : 0) +
+    (platformFilter ? 1 : 0) +
+    (days !== 7 ? 1 : 0) +
+    (rageOnly ? 1 : 0) +
+    (hasReplayOnly ? 1 : 0);
 
   return (
     <div className="rk-workspace" ref={rootRef}>
-      <div className="rk-toolbar">
-        <select
-          value={pathFilter}
-          onChange={(e) => setPathFilter(e.target.value)}
-          className="rk-select"
-          aria-label="Entry page"
+      <div className={`rk-toolbar${filtersOpen ? " rk-filters-open" : ""}`}>
+        <button
+          type="button"
+          className="rk-btn rk-filters-toggle"
+          aria-expanded={filtersOpen}
+          onClick={() => setFiltersOpen((v) => !v)}
         >
-          <option value="">Any page</option>
-          {trackedPaths.map((p) => (
-            <option key={p} value={p}>
-              {p}
-            </option>
-          ))}
-        </select>
+          Filters{activeFilters > 0 ? ` (${activeFilters})` : ""}
+        </button>
+        <div className="rk-filters">
+          <select
+            value={pathFilter}
+            onChange={(e) => setPathFilter(e.target.value)}
+            className="rk-select"
+            aria-label="Entry page"
+          >
+            <option value="">Any page</option>
+            {trackedPaths.map((p) => (
+              <option key={p} value={p}>
+                {p}
+              </option>
+            ))}
+          </select>
 
-        <select
-          value={stageFilter}
-          onChange={(e) => setStageFilter(e.target.value)}
-          className="rk-select"
-          aria-label="Funnel stage"
-        >
-          {stageOptions.map((o) => (
-            <option key={o.value} value={o.value}>
-              {o.label}
-            </option>
-          ))}
-        </select>
+          <select
+            value={stageFilter}
+            onChange={(e) => setStageFilter(e.target.value)}
+            className="rk-select"
+            aria-label="Funnel stage"
+          >
+            {stageOptions.map((o) => (
+              <option key={o.value} value={o.value}>
+                {o.label}
+              </option>
+            ))}
+          </select>
 
-        <select
-          value={deviceFilter}
-          onChange={(e) => setDeviceFilter(e.target.value)}
-          className="rk-select"
-          aria-label="Device"
-        >
-          <option value="">Any device</option>
-          <option value="mobile">Phone</option>
-          <option value="tablet">Tablet</option>
-          <option value="desktop">Desktop</option>
-        </select>
+          <select
+            value={deviceFilter}
+            onChange={(e) => setDeviceFilter(e.target.value)}
+            className="rk-select"
+            aria-label="Device"
+          >
+            <option value="">Any device</option>
+            <option value="mobile">Phone</option>
+            <option value="tablet">Tablet</option>
+            <option value="desktop">Desktop</option>
+          </select>
 
-        <select
-          value={platformFilter}
-          onChange={(e) => setPlatformFilter(e.target.value)}
-          className="rk-select"
-          aria-label="Platform"
-        >
-          <option value="">Any platform</option>
-          <option value="web">Web</option>
-          <option value="ios">iOS</option>
-          <option value="android">Android</option>
-        </select>
+          <select
+            value={platformFilter}
+            onChange={(e) => setPlatformFilter(e.target.value)}
+            className="rk-select"
+            aria-label="Platform"
+          >
+            <option value="">Any platform</option>
+            <option value="web">Web</option>
+            <option value="ios">iOS</option>
+            <option value="android">Android</option>
+          </select>
 
-        <select
-          value={days}
-          onChange={(e) => setDays(Number(e.target.value))}
-          className="rk-select"
-          aria-label="Period"
-        >
-          <option value={1}>Last 24 hours</option>
-          <option value={7}>Last 7 days</option>
-          <option value={14}>Last 14 days</option>
-          <option value={30}>Last 30 days</option>
-        </select>
+          <select
+            value={days}
+            onChange={(e) => setDays(Number(e.target.value))}
+            className="rk-select"
+            aria-label="Period"
+          >
+            <option value={1}>Last 24 hours</option>
+            <option value={7}>Last 7 days</option>
+            <option value={14}>Last 14 days</option>
+            <option value={30}>Last 30 days</option>
+          </select>
 
-        <select
-          value={sort}
-          onChange={(e) => setSort(e.target.value)}
-          className="rk-select"
-          aria-label="Sort"
-        >
-          <option value="newest">Newest first</option>
-          <option value="longest">Longest first</option>
-          <option value="most_rage">Most rage clicks</option>
-          <option value="most_clicks">Most clicks</option>
-          <option value="deepest_scroll">Deepest scroll</option>
-        </select>
+          <label className="rk-check">
+            <input
+              type="checkbox"
+              checked={rageOnly}
+              onChange={(e) => setRageOnly(e.target.checked)}
+            />
+            Rage clicks only
+          </label>
 
-        <label className="rk-check">
-          <input
-            type="checkbox"
-            checked={rageOnly}
-            onChange={(e) => setRageOnly(e.target.checked)}
-          />
-          Rage clicks only
-        </label>
-
-        <label className="rk-check">
-          <input
-            type="checkbox"
-            checked={hasReplayOnly}
-            onChange={(e) => setHasReplayOnly(e.target.checked)}
-          />
-          With a recording
-        </label>
+          <label className="rk-check">
+            <input
+              type="checkbox"
+              checked={hasReplayOnly}
+              onChange={(e) => setHasReplayOnly(e.target.checked)}
+            />
+            With a recording
+          </label>
+        </div>
 
         <div className="rk-toolbar-right">
           <span>
-            {total} {total === 1 ? "session" : "sessions"}
+            {total} {total === 1 ? "session" : "sessions"},
           </span>
+          <select
+            value={sort}
+            onChange={(e) => setSort(e.target.value)}
+            className="rk-select rk-select-quiet"
+            aria-label="Sort sessions"
+          >
+            <option value="newest">newest first</option>
+            <option value="longest">longest first</option>
+            <option value="most_rage">most rage clicks first</option>
+            <option value="most_clicks">most clicks first</option>
+            <option value="deepest_scroll">deepest scroll first</option>
+          </select>
           <button type="button" className="rk-btn" onClick={() => void loadList()}>
             <RefreshIcon size={13} />
             Refresh
@@ -709,9 +761,9 @@ export function ReplayDashboard(props: ReplayDashboardProps) {
                 const seen = watched.has(s.sessionId);
                 const stageIndex = funnelStages.indexOf(s.furthestStage);
                 const sub = [
+                  s.hasReplay ? "" : "no recording",
                   s.platform !== "web" ? s.platform : "",
                   s.country || "",
-                  s.hasReplay ? "" : "no recording",
                 ]
                   .filter(Boolean)
                   .join(", ");
@@ -733,7 +785,7 @@ export function ReplayDashboard(props: ReplayDashboardProps) {
                       )}
                       {formatRelativeAge(s.startedAt)}
                     </span>
-                    <span className="rk-srow-path">
+                    <span className="rk-srow-two">
                       <span
                         className="rk-truncate"
                         style={{ fontWeight: seen ? 400 : 600 }}
@@ -741,17 +793,14 @@ export function ReplayDashboard(props: ReplayDashboardProps) {
                       >
                         {s.path}
                       </span>
-                      {sub ? <span className="rk-srow-sub rk-truncate">{sub}</span> : null}
+                      <span className="rk-srow-sub rk-truncate">{sub || " "}</span>
                     </span>
-                    <span className="rk-num">{formatDuration(s.durationMs)}</span>
-                    <span className="rk-num">
-                      {s.clickCount}
-                      {s.rageClickCount > 0 ? (
-                        <span className="rk-rage" title="Rage clicks">
-                          {" "}
-                          +{s.rageClickCount}
-                        </span>
-                      ) : null}
+                    <span className="rk-num rk-srow-top">{formatDuration(s.durationMs)}</span>
+                    <span className="rk-srow-two rk-num">
+                      <span>{s.clickCount}</span>
+                      <span className="rk-srow-sub rk-rage">
+                        {s.rageClickCount > 0 ? `${s.rageClickCount} rage` : " "}
+                      </span>
                     </span>
                     <span className="rk-stage-cell">
                       <span className="rk-truncate">
@@ -796,7 +845,11 @@ export function ReplayDashboard(props: ReplayDashboardProps) {
             ) : null}
           </div>
 
-          <div ref={stageWrapRef} className="rk-stage-wrap">
+          <div
+            ref={stageWrapRef}
+            className="rk-stage-wrap"
+            data-rage={rageNow ? "1" : undefined}
+          >
             {detailLoading ? (
               <div className="rk-note">Loading the recording…</div>
             ) : !detail ? (
@@ -807,8 +860,8 @@ export function ReplayDashboard(props: ReplayDashboardProps) {
             ) : !hasRecording ? (
               <div className="rk-empty">
                 <strong>This session has no recording.</strong>
-                It was outside the recording sample. The tape and the event log
-                below still show every click and step.
+                It was outside the recording sample. The timeline and the event
+                log still show every click and step.
               </div>
             ) : null}
             <div
@@ -829,9 +882,9 @@ export function ReplayDashboard(props: ReplayDashboardProps) {
                 {playing ? <PauseIcon size={13} /> : <PlayIcon size={13} />}
                 {playing ? "Pause" : "Play"}
               </button>
-              <div className="rk-timecode" aria-label="Position">
-                {formatDuration(currentTimeMs)}
-                <span> / {formatDuration(totalTimeMs)}</span>
+              <div className="rk-timecode" aria-label="Position in the visit">
+                {formatDuration(visitNowMs)}
+                <span> / {formatDuration(visitTotalMs)}</span>
               </div>
             </div>
             <div className="rk-transport-right">
@@ -871,42 +924,49 @@ export function ReplayDashboard(props: ReplayDashboardProps) {
               <div
                 className="rk-tape-track"
                 onClick={seekFromPointer}
-                title="Click to jump to that moment"
+                title={hasRecording ? "Click to jump to that moment" : undefined}
               >
-                <div className="rk-tape-played" style={{ width: `${playedPct}%` }} />
                 <div className="rk-tape-ruler" aria-hidden="true">
                   {marks.map((t) => (
-                    <span
-                      key={t}
-                      style={{
-                        left: `${totalTimeMs > 0 ? (t / totalTimeMs) * 100 : 0}%`,
-                      }}
-                    >
+                    <span key={t} style={{ left: `${toPct(t)}%` }}>
                       {formatDuration(t)}
                     </span>
                   ))}
                 </div>
                 {TAPE_LANES.map((l) => (
                   <div key={l.lane} className="rk-tape-lane">
-                    {markerPins
-                      .filter((m) => eventLane(m.kind) === l.lane)
-                      .map((m) => (
+                    {l.lane === "recording" ? (
+                      hasRecording ? (
                         <i
-                          key={m.id}
-                          className={TICK_CLASS[l.lane]}
-                          style={{ left: `${m.pct}%` }}
+                          className="rk-tape-span"
+                          style={{
+                            left: `${toPct(recordedFromMs)}%`,
+                            width: `${toPct(recordedToMs) - toPct(recordedFromMs)}%`,
+                          }}
                         />
-                      ))}
+                      ) : null
+                    ) : (
+                      markerPins
+                        .filter((m) => eventLane(m.kind) === l.lane)
+                        .map((m) => (
+                          <i
+                            key={m.id}
+                            className={TICK_CLASS[l.lane as EventLane]}
+                            style={{ left: `${m.pct}%` }}
+                          />
+                        ))
+                    )}
                   </div>
                 ))}
-                <div className="rk-playhead" style={{ left: `${playedPct}%` }} />
+                {hasRecording ? (
+                  <div className="rk-playhead" style={{ left: `${playedPct}%` }} />
+                ) : null}
               </div>
             </div>
           </div>
-
         </section>
 
-        <aside className="rk-pane-log" aria-label="Events in this session" ref={logPaneRef}>
+        <aside className="rk-pane-log" aria-label="Events in this session">
           {session ? (
             <>
               <dl className="rk-facts">
@@ -915,10 +975,6 @@ export function ReplayDashboard(props: ReplayDashboardProps) {
                   <dd>
                     {session.deviceType}, {session.viewportW}×{session.viewportH}
                   </dd>
-                </div>
-                <div>
-                  <dt>Platform</dt>
-                  <dd>{session.inAppBrowser || session.platform}</dd>
                 </div>
                 <div>
                   <dt>Locale</dt>
@@ -931,10 +987,12 @@ export function ReplayDashboard(props: ReplayDashboardProps) {
                   <dt>Scrolled</dt>
                   <dd>{session.maxScrollPct}%</dd>
                 </div>
-                <div>
-                  <dt>Got to</dt>
-                  <dd>{humanizeKey(session.furthestStage)}</dd>
-                </div>
+                {session.platform !== "web" || session.inAppBrowser ? (
+                  <div>
+                    <dt>Platform</dt>
+                    <dd>{session.inAppBrowser || session.platform}</dd>
+                  </div>
+                ) : null}
                 {session.utmCampaign || session.utmSource ? (
                   <div>
                     <dt>Campaign</dt>
@@ -950,56 +1008,60 @@ export function ReplayDashboard(props: ReplayDashboardProps) {
                 ) : null}
               </dl>
 
-              {markerPins.length === 0 ? (
-                <div className="rk-empty">No clicks or steps were recorded in this session.</div>
-              ) : (
-                <table className="rk-table rk-log">
-                  <thead>
-                    <tr>
-                      <th>Time</th>
-                      <th>Event</th>
-                      <th>Where</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {markerPins.map((m) => {
-                      const lane = eventLane(m.kind);
-                      const isPage =
-                        m.kind === "navigation" || m.kind === "screen_view";
-                      const where = isPage
-                        ? {
-                            text: (m.targetKey || "-").split("?")[0] || "-",
-                            isSelector: false,
-                          }
-                        : m.targetKey
-                          ? prettyTarget(m.targetKey)
-                          : { text: m.sectionKey || "-", isSelector: false };
-                      return (
-                        <tr
-                          key={m.id}
-                          className={m.id === currentMarkerId ? "rk-current" : ""}
-                          onClick={() => seekTo(m.offsetMs)}
-                        >
-                          <td>{formatDuration(m.offsetMs)}</td>
-                          <td
-                            className={
-                              lane === "rage" ? "rk-rage" : lane === "dead" ? "rk-dead" : ""
+              <div className="rk-log-scroll" ref={logPaneRef}>
+                {markerPins.length === 0 ? (
+                  <div className="rk-empty">
+                    No clicks or steps were recorded in this session.
+                  </div>
+                ) : (
+                  <table className="rk-table rk-log">
+                    <thead>
+                      <tr>
+                        <th>Time</th>
+                        <th>Event</th>
+                        <th>Where</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {markerPins.map((m) => {
+                        const lane = eventLane(m.kind);
+                        const isPage =
+                          m.kind === "navigation" || m.kind === "screen_view";
+                        const where = isPage
+                          ? {
+                              text: (m.targetKey || "-").split("?")[0] || "-",
+                              isSelector: false,
                             }
+                          : m.targetKey
+                            ? prettyTarget(m.targetKey)
+                            : { text: m.sectionKey || "-", isSelector: false };
+                        return (
+                          <tr
+                            key={m.id}
+                            className={m.id === currentMarkerId ? "rk-current" : ""}
+                            onClick={() => seekVisit(m.offsetMs)}
                           >
-                            {eventLabel(m.kind)}
-                          </td>
-                          <td
-                            className={where.isSelector ? "rk-wrap rk-code" : "rk-wrap"}
-                            title={m.targetKey || undefined}
-                          >
-                            {where.text}
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              )}
+                            <td>{formatDuration(m.offsetMs)}</td>
+                            <td
+                              className={
+                                lane === "rage" ? "rk-rage" : lane === "dead" ? "rk-dead" : ""
+                              }
+                            >
+                              {eventLabel(m.kind)}
+                            </td>
+                            <td
+                              className={where.isSelector ? "rk-wrap rk-code" : "rk-wrap"}
+                              title={m.targetKey || undefined}
+                            >
+                              {where.text}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                )}
+              </div>
             </>
           ) : (
             <div className="rk-empty">The events of the selected session list here.</div>

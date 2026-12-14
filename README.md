@@ -2,7 +2,7 @@
 
 Session replays and heatmaps in your own Postgres. No third-party script or analytics cluster. Ask your AI editor why users drop off.
 
-![A recorded visit replays: the visitor types a promo code, clicks Apply five times, and the rage click shows on the timeline and then on the heatmap](./assets/hero.gif)
+![A recorded visit replays: the visitor types a promo code and clicks Apply five times. The rage click shows on the timeline, then on the heatmap, then in the MCP server's answer.](./assets/hero.gif)
 
 - **First-party web capture (`replay-kit/web`)**: records clicks, rage clicks, dead clicks, scroll depth, section dwell, and funnel milestones on every visit, then lazily loads `rrweb` and `fflate` for sampled DOM replays without adding replay bytes to the initial bundle.
 - **Postgres-backed storage (`replay-kit/server`)**: generates three prefixed PostgreSQL tables (`session_replay`, `session_replay_chunk`, `heatmap_event`) with gzipped `BYTEA` chunks, optional private Cloudflare R2/S3 offload, 30-day TTL purging, and Next.js App Router or Express handlers.
@@ -161,11 +161,11 @@ Ask your editor questions like "Show funnel drop-off over the last 7 days and in
 
 ## What it looks like
 
-A visitor hammers "Apply code". The red mark on the timeline is the rage click, the grey box is a field marked `data-replay-block`, and the typed promo code is masked:
+A visitor hammers "Apply code". The red mark on the timeline is the rage click and the amber one is an earlier dead click. The grey box is a field marked `data-replay-block`, and the typed promo code is masked. Every time on the screen is on one clock: seconds since the visit started.
 
 ![Replay dashboard: session list, the recorded page, and a timeline with one red rage click](./assets/replay-dashboard.png)
 
-The same page as a heatmap. Blue is clicks, red is rage clicks, amber is dead clicks:
+The same page as a heatmap. Blue is clicks, red pins are rage clicks, amber pins are dead clicks, and the numbers match the "Most clicked" table:
 
 ![Heatmap dashboard: the checkout form with a red hotspot on the Apply code button](./assets/heatmap-dashboard.png)
 
@@ -175,7 +175,7 @@ This is the real response of `inspect_replay` for that session, from `createNext
 
 ```json
 {
-  "narrative": "desktop visitor from GB landed on /plans.html (en), spent 15s, scrolled to 99%, made 9 click/tap(s) (1 rage, 0 dead), reached stage \"paywall\" and exited on /plans.html?utm_source=newsletter&utm_campaign=winter-packs.",
+  "narrative": "desktop visitor from GB landed on /plans.html (en), spent 14s, scrolled to 84%, made 9 click/tap(s) (1 rage, 1 dead), reached stage \"paywall\" and exited on /plans.html?utm_source=newsletter&utm_campaign=winter-packs.",
   "timeline": [
     {
       "at": "00:00",
@@ -188,17 +188,17 @@ This is the real response of `inspect_replay` for that session, from `createNext
       "detail": "hero choose plan"
     },
     {
+      "at": "00:03",
+      "kind": "milestone",
+      "detail": "hero-button"
+    },
+    {
+      "at": "00:05",
+      "kind": "dead_click",
+      "detail": "gpx v2 badge"
+    },
+    {
       "at": "00:10",
-      "kind": "click",
-      "detail": "apply promo"
-    },
-    {
-      "at": "00:11",
-      "kind": "click",
-      "detail": "apply promo"
-    },
-    {
-      "at": "00:11",
       "kind": "click",
       "detail": "apply promo"
     },
@@ -211,9 +211,14 @@ This is the real response of `inspect_replay` for that session, from `createNext
       "at": "00:11",
       "kind": "click",
       "detail": "apply promo"
+    },
+    {
+      "at": "00:11",
+      "kind": "click",
+      "detail": "apply promo"
     }
   ],
-  "replayUrl": "https://cairntopo.example/internal/replays?session=88e512325b644af69527eb1c172cbd81"
+  "replayUrl": "https://cairntopo.example/internal/replays?session=1bca3b94ab56448ba60496a2602fa129"
 }
 ```
 

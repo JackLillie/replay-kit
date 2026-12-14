@@ -68,3 +68,35 @@ export async function ordinaryBrowser(ctx, page, { ua, mobile = false }) {
   });
   return cdp;
 }
+
+// Pause the selected visit on its rage click.
+export async function toRage(page) {
+  await page.getByRole("button", { name: "Pause" }).waitFor({ timeout: 15000 });
+  await page.getByRole("button", { name: "Pause" }).click();
+  const tick = page.locator(".rk-tick-rage").first();
+  await tick.scrollIntoViewIfNeeded();
+  const b = await tick.boundingBox();
+  await page.mouse.click(b.x + b.width / 2 + 2, b.y + 6);
+  await page.mouse.move(5, 5); await sleep(700);
+}
+
+// Scroll the heatmap so the "Apply code" button sits in view.
+export async function toPromo(page, smooth = false) {
+  const stage = page.locator(".rk-heat-stage");
+  const delta = await stage.evaluate((el) => {
+    const frame = el.querySelector("iframe");
+    const btn = frame.contentDocument.querySelector('[data-track-id="apply-promo"]');
+    const scale = frame.getBoundingClientRect().width / frame.offsetWidth;
+    const y = frame.getBoundingClientRect().top + btn.getBoundingClientRect().top * scale;
+    const box = el.getBoundingClientRect();
+    return y - (box.top + box.height * 0.45);
+  });
+  const start = await stage.evaluate((el) => el.scrollTop);
+  const steps = smooth ? 26 : 1;
+  for (let i = 1; i <= steps; i++) {
+    const e = 1 - Math.pow(1 - i / steps, 3);
+    await stage.evaluate((el, y) => { el.scrollTop = y; }, start + delta * e);
+    if (smooth) await sleep(42);
+  }
+  await sleep(500);
+}

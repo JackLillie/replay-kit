@@ -461,6 +461,7 @@ export function FunnelReplayHost(props: FunnelReplayHostProps) {
 
     const isOnEntryHeatmapPage = trackedPath === session.entryPath;
     const recentClicks: Array<{ x: number; y: number; ts: number }> = [];
+    let forwardedLabelClick: { control: Element; ts: number } | null = null;
 
     const onClick = (event: MouseEvent) => {
       if (!event.isTrusted) return;
@@ -474,6 +475,27 @@ export function FunnelReplayHost(props: FunnelReplayHostProps) {
       // Never inspect DOM selectors or text inside blocked privacy zones
       if (isInsideBlockedElement(target, blockSelector)) {
         return;
+      }
+
+      // Clicking a <label> makes the browser fire a second click on its control.
+      // That is one click by the visitor, so count it once.
+      if (target) {
+        const nowMs = Date.now();
+        if (
+          forwardedLabelClick &&
+          forwardedLabelClick.control === target &&
+          nowMs - forwardedLabelClick.ts < 100
+        ) {
+          forwardedLabelClick = null;
+          return;
+        }
+        const label =
+          typeof target.closest === "function"
+            ? (target.closest("label") as HTMLLabelElement | null)
+            : null;
+        const control = label?.control ?? null;
+        forwardedLabelClick =
+          control && control !== target ? { control, ts: nowMs } : null;
       }
 
       const targetKey = buildElementTargetKey(target);

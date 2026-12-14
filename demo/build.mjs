@@ -60,6 +60,7 @@ const INDEX_HTML = `<!doctype html>
         gap: 6px 24px; padding: 8px 16px; background: #14181C; color: #FFFFFF; flex-shrink: 0;
       }
       .demo-bar[hidden] { display: none; }
+      .demo-bare { border: 1px solid #C8CED4; }
       .demo-id { display: flex; align-items: baseline; gap: 10px; }
       .demo-wordmark { font-size: 19px; font-weight: 750; font-stretch: 78%; letter-spacing: 0.005em; }
       .demo-kind { color: #B9C0C7; font-size: 13px; }
@@ -70,7 +71,7 @@ const INDEX_HTML = `<!doctype html>
       }
       .demo-step:hover { border-color: #FFFFFF; }
       .demo-step[aria-current="step"] { background: #FFFFFF; border-color: #FFFFFF; color: #14181C; font-weight: 650; }
-      .demo-step:focus-visible, .demo-reset:focus-visible, .demo-go:focus-visible { outline: 2px solid #FFFFFF; outline-offset: 2px; }
+      .demo-step:focus-visible, .demo-reset:focus-visible { outline: 2px solid #FFFFFF; outline-offset: 2px; }
       .demo-meta { display: flex; align-items: center; gap: 14px; font-size: 13px; color: #B9C0C7; }
       .demo-reset {
         appearance: none; border: 0; background: transparent; color: #FFFFFF; font: inherit; font-size: 13px;
@@ -78,16 +79,10 @@ const INDEX_HTML = `<!doctype html>
       }
       .demo-site { flex: 1; display: flex; flex-direction: column; min-height: 0; }
       .demo-brief {
-        display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 20px;
-        padding: 10px 16px; border-bottom: 1px solid #D9DDE1; background: #FFFFFF;
+        padding: 8px 16px; border-bottom: 1px solid #D9DDE1; background: #FFFFFF;
       }
-      .demo-brief p { margin: 0; max-width: 78ch; color: #4A535C; }
+      .demo-brief p { margin: 0; max-width: 110ch; color: #4A535C; }
       .demo-brief strong { color: #14181C; font-weight: 650; }
-      .demo-go {
-        appearance: none; border: 1px solid #14181C; background: #14181C; color: #FFFFFF; font: inherit;
-        font-weight: 600; padding: 7px 14px; border-radius: 3px; cursor: pointer; white-space: nowrap;
-      }
-      .demo-go:focus-visible { outline-color: #14181C; }
       .demo-site-frame { flex: 1; width: 100%; min-height: 520px; border: 0; background: #FFFFFF; }
       .demo-dash { flex: 1; display: flex; flex-direction: column; min-height: 0; }
       .demo-dash .rk-root { --rk-height: 100%; flex: 1; min-height: 0; }
@@ -96,6 +91,8 @@ const INDEX_HTML = `<!doctype html>
         .demo-dash .rk-root { --rk-height: auto; }
         .demo-site-frame { min-height: 72vh; }
         .demo-meta { width: 100%; justify-content: space-between; }
+        .demo-bar { padding: 8px 12px; }
+        .demo-brief { padding: 8px 12px; font-size: 13px; }
       }
     </style>
   </head>
@@ -122,8 +119,9 @@ const SANDBOX_HTML = `<!doctype html>
       a { color: inherit; }
       .ct-serif { font-family: "Iowan Old Style", "Palatino Linotype", Palatino, "Book Antiqua", Georgia, serif; }
       .ct-wrap { max-width: 860px; margin: 0 auto; padding: 0 24px; }
+      .ct-header { background: #F3F6F3; }
       .ct-header-row { height: 56px; display: flex; align-items: center; justify-content: space-between; gap: 16px; }
-      .ct-brand { text-decoration: none; font-weight: 700; font-size: 19px; letter-spacing: 0.01em; }
+      .ct-brand { text-decoration: none; font-weight: 700; font-size: 19px; letter-spacing: 0.01em; color: #1F4D3A; }
       .ct-nav { display: flex; align-items: center; gap: 22px; font-size: 15px; }
       .ct-nav a { text-decoration: none; color: #4B4F48; }
       .ct-nav a:hover { color: #1B1D1A; text-decoration: underline; }
@@ -139,11 +137,11 @@ const SANDBOX_HTML = `<!doctype html>
         padding: 11px 20px; font: inherit; font-size: 15px; font-weight: 600; text-decoration: none; cursor: pointer;
         border: 1px solid #1B1D1A;
       }
-      .ct-btn-primary { background: #1B1D1A; color: #FFFFFF; }
-      .ct-btn-primary:hover { background: #33362F; }
+      .ct-btn-primary { background: #1F4D3A; border-color: #1F4D3A; color: #FFFFFF; }
+      .ct-btn-primary:hover { background: #173C2D; }
       .ct-btn-secondary { background: #FFFFFF; color: #1B1D1A; }
       .ct-btn-secondary:hover { background: #F2F3F1; }
-      .ct-textlink { font-size: 15px; text-underline-offset: 3px; }
+      .ct-textlink { font-size: 15px; text-underline-offset: 3px; color: #1F4D3A; }
       .ct-section { padding: 40px 0; border-top: 1px solid #C9CCC6; }
       .ct-section h2 { margin: 0 0 6px; font-size: 26px; line-height: 1.2; font-weight: 700; }
       .ct-section-head { margin-bottom: 20px; }
@@ -156,13 +154,13 @@ const SANDBOX_HTML = `<!doctype html>
       .ct-plan-head { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 16px; }
       .ct-billing-group { display: inline-flex; gap: 18px; border: 0; padding: 0; margin: 0; font-size: 15px; }
       .ct-radio-opt { display: inline-flex; align-items: center; gap: 7px; cursor: pointer; }
-      .ct-radio-opt input, .ct-plan-row input { accent-color: #1B1D1A; width: 16px; height: 16px; margin: 0; }
+      .ct-radio-opt input, .ct-plan-row input { accent-color: #1F4D3A; width: 16px; height: 16px; margin: 0; }
       .ct-plan-list { border: 0; padding: 0; margin: 0; border-top: 1px solid #1B1D1A; }
       .ct-plan-row {
         display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 16px;
         padding: 16px 12px; border-bottom: 1px solid #DCDFDA; cursor: pointer;
       }
-      .ct-plan-row-active { background: #EEF1EE; }
+      .ct-plan-row-active { background: #E7EFEA; }
       .ct-plan-title { font-weight: 700; font-size: 17px; }
       .ct-plan-desc { font-size: 15px; color: #4B4F48; }
       .ct-plan-meta { text-align: right; }
@@ -175,7 +173,7 @@ const SANDBOX_HTML = `<!doctype html>
         width: 100%; padding: 10px 12px; border: 1px solid #6F7269; border-radius: 2px; background: #FFFFFF;
         color: #1B1D1A; font: inherit; font-size: 16px;
       }
-      .ct-field input:focus { outline: 2px solid #1B1D1A; outline-offset: 1px; }
+      .ct-field input:focus { outline: 2px solid #1F4D3A; outline-offset: 1px; }
       .ct-inline-row { display: flex; gap: 8px; }
       .ct-inline-row input { flex: 1; min-width: 0; }
       .ct-field-note { margin: 0; font-size: 14px; color: #8C2F1B; }

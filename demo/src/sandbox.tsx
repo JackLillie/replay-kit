@@ -113,8 +113,8 @@ function terrain(x: number, y: number): number {
 
 /** Marching squares over the terrain: real contour lines that never cross. */
 function contourPath(level: number): string {
-  const cols = 88;
-  const rows = 30;
+  const cols = 64;
+  const rows = 22;
   const cw = MAP_W / cols;
   const ch = MAP_H / rows;
   const val = (i: number, j: number) => terrain(i / cols, j / rows);
@@ -139,7 +139,7 @@ function contourPath(level: number): string {
   return d;
 }
 
-const CONTOUR_LEVELS = [0.1, 0.18, 0.26, 0.34, 0.42, 0.5, 0.58, 0.66, 0.74, 0.82, 0.9];
+const CONTOUR_LEVELS = [0.12, 0.22, 0.32, 0.42, 0.52, 0.62, 0.72, 0.82, 0.92];
 
 function MapSheet() {
   const contours = useMemo(
@@ -177,7 +177,7 @@ function MapSheet() {
           />
         ))}
         <path
-          d="M40 232 C120 210 170 190 232 168 S330 150 392 138 S500 120 548 108"
+          d="M40 236 C120 214 176 196 240 176 S340 156 400 142 S500 122 548 108"
           fill="none"
           stroke="#1B1D1A"
           strokeWidth="1.6"
@@ -187,11 +187,11 @@ function MapSheet() {
         <text x={562} y={106} fontSize="12" fontWeight="600" fill="#1B1D1A">
           1,345 m
         </text>
-        <path d="M258 152 l6 10 h-12 z" fill="#1B1D1A" />
-        <text x={270} y={161} fontSize="12" fontWeight="600" fill="#1B1D1A">
+        <path d="M258 140 l6 10 h-12 z" fill="#1B1D1A" />
+        <text x={236} y={132} fontSize="12" fontWeight="600" fill="#1B1D1A">
           1,021 m
         </text>
-        <g transform={`translate(${MAP_W - 170} ${MAP_H - 22})`}>
+        <g transform={`translate(${MAP_W / 2 - 80} ${MAP_H - 20})`}>
           <rect x={0} y={0} width={50} height={5} fill="#1B1D1A" />
           <rect x={50} y={0} width={50} height={5} fill="#FFFFFF" stroke="#1B1D1A" strokeWidth="1" />
           <text x={0} y={-4} fontSize="10" fill="#1B1D1A">
@@ -230,7 +230,7 @@ function CairnTopoSamplePage() {
 
   const handleSelectPlan = (planId: string) => {
     setSelectedPlanId(planId);
-    markReplayMilestone(`plan_${planId}`, "paywall", {
+    markReplayMilestone("plan-chosen", "paywall", {
       storageKey: "rk_demo_sandbox_v1",
       funnelStages: DEMO_FUNNEL_STAGES,
     });
@@ -248,13 +248,13 @@ function CairnTopoSamplePage() {
       setPromoError("CAIRN10 applied: 10% off your first payment.");
       return;
     }
-    setPromoError(`“${trimmed}” has expired or is not a Cairn Topo code.`);
+    setPromoError("That code has expired or is not a Cairn Topo code.");
   };
 
   const handleCheckoutSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     setCheckoutDone(true);
-    markReplayMilestone("checkout_start", "checkout", {
+    markReplayMilestone("checkout-started", "checkout", {
       storageKey: "rk_demo_sandbox_v1",
       funnelStages: DEMO_FUNNEL_STAGES,
     });
@@ -262,7 +262,7 @@ function CairnTopoSamplePage() {
 
   const handleConfirmPaid = () => {
     setOrderConfirmed(true);
-    markReplayMilestone("trial_activated", "paid", {
+    markReplayMilestone("trial-started", "paid", {
       storageKey: "rk_demo_sandbox_v1",
       funnelStages: DEMO_FUNNEL_STAGES,
     });
@@ -321,7 +321,7 @@ function CairnTopoSamplePage() {
                 data-track-id="hero-choose-plan"
                 data-track-cta="true"
                 onClick={() => {
-                  markReplayMilestone("hero_cta", "engage", {
+                  markReplayMilestone("hero-button", "engage", {
                     storageKey: "rk_demo_sandbox_v1",
                     funnelStages: DEMO_FUNNEL_STAGES,
                   });
@@ -480,7 +480,7 @@ function CairnTopoSamplePage() {
                     type="text"
                     value={promoCode}
                     onChange={(e) => setPromoCode(e.target.value)}
-                    placeholder="SPRING25"
+                    placeholder="Code"
                     data-track-id="promo-input"
                   />
                   <button
@@ -507,7 +507,7 @@ function CairnTopoSamplePage() {
                   required
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
-                  placeholder="hiker@cairntopo.example"
+                  placeholder="you@example.org"
                   data-track-id="email-input"
                 />
               </div>
