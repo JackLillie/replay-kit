@@ -38,6 +38,12 @@ export interface NativeReplayConfig {
   queueStorageKey?: string;
   /** Maximum queued offline batches retained (default 25). */
   maxOfflineQueue?: number;
+  /** Maximum bytes persisted in AsyncStorage for offline queue (default 512KB). */
+  maxStorageBytes?: number;
+  /** Maximum transient retry attempts per queued batch before dropping (default 5). */
+  maxRetriesPerBatch?: number;
+  /** Per-request network timeout in ms (default 15000). */
+  requestTimeoutMs?: number;
   /** Periodic flush interval in ms (default 15000; 0 disables timer). */
   flushIntervalMs?: number;
   /** Optional custom fetch implementation (useful in tests). */
@@ -93,8 +99,20 @@ interface InternalNativeSession {
   lastPath: string;
 }
 
+interface QueuedBatchEntry {
+  batch: HeatmapBatchInput;
+  attempts: number;
+}
+
+const DEFAULT_MAX_STORAGE_BYTES = 512 * 1024;
+const DEFAULT_MAX_RETRIES_PER_BATCH = 5;
+const DEFAULT_REQUEST_TIMEOUT_MS = 15_000;
+const BASE_RETRY_BACKOFF_MS = 1_000;
+const MAX_RETRY_BACKOFF_MS = 60_000;
+
 function normalizeScreenPath(screen: string): string {
-  const clean = redactPiiText(screen.trim()).replace(/\s+/g, "_");
+  const safe = typeof screen === "string" ? screen.trim() : "";
+  const clean = redactPiiText(safe).replace(/\s+/g, "_");
   if (!clean) return "screen:Home";
   if (clean.startsWith("/") || clean.startsWith("screen:")) {
     return clean.slice(0, 140);
@@ -102,12 +120,59 @@ function normalizeScreenPath(screen: string): string {
   return `screen:${clean}`.slice(0, 140);
 }
 
+function sanitizeOptionalTag(raw: string | null | undefined, maxLen: number): string | null {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  return redactPiiText(trimmed).slice(0, maxLen);
+}
+
+function sanitizeLocale(raw: string | null | undefined): string | null {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (trimmed.length < 2) return null;
+  return trimmed.slice(0, 16);
+}
+
+function clampFiniteInt(value: number, min: number, max: number, fallback: number): number {
+  if (typeof value !== "number" || !Number.isFinite(value)) return fallback;
+  return Math.max(min, Math.min(max, Math.round(value)));
+}
+
 function generateNativeSessionId(): string {
-  const g = globalThis as { crypto?: { randomUUID?: () => string } };
-  if (g.crypto && typeof g.crypto.randomUUID === "function") {
-    return g.crypto.randomUUID().replace(/-/g, "");
+  const g = globalThis as {
+    crypto?: {
+      randomUUID?: () => string;
+      getRandomValues?: (arr: Uint8Array) => Uint8Array;
+    };
+  };
+  try {
+    if (g.crypto && typeof g.crypto.randomUUID === "function") {
+      return g.crypto.randomUUID().replace(/-/g, "");
+    }
+    if (g.crypto && typeof g.crypto.getRandomValues === "function") {
+      const bytes = new Uint8Array(16);
+      g.crypto.getRandomValues(bytes);
+      let hex = "";
+      for (let i = 0; i < bytes.length; i++) {
+        hex += bytes[i].toString(16).padStart(2, "0");
+      }
+      return hex;
+    }
+  } catch {
+    // Fall through
   }
   return `rn_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 12)}`;
+}
+
+function isPermanentDropStatus(status: number): boolean {
+  return (
+    status === 204 ||
+    status === 400 ||
+    status === 404 ||
+    status === 413 ||
+    status === 422
+  );
 }
 
 /**
@@ -123,6 +188,9 @@ export class NativeReplayClient {
       | "buildId"
       | "queueStorageKey"
       | "maxOfflineQueue"
+      | "maxStorageBytes"
+      | "maxRetriesPerBatch"
+      | "requestTimeoutMs"
       | "flushIntervalMs"
     >
   > & {
@@ -131,26 +199,30 @@ export class NativeReplayClient {
     clientKey?: string;
     consentCheck?: () => boolean;
     storage?: AsyncKeyValueStorage;
-    fetchImpl: typeof fetch;
+    fetchImpl?: typeof fetch;
   };
 
   private session: InternalNativeSession | null = null;
   private pendingEvents: HeatmapEventItemInput[] = [];
-  private offlineQueue: HeatmapBatchInput[] = [];
+  private offlineQueue: QueuedBatchEntry[] = [];
   private recentTaps: Array<{ x: number; y: number; ts: number }> = [];
   private emittedCount = 0;
   private flushing = false;
   private flushTimer: ReturnType<typeof setInterval> | null = null;
-  private hydrated = false;
+  private hydratePromise: Promise<void> | null = null;
+  private nextRetryAtMs = 0;
+  private consecutiveFailures = 0;
+  private backgrounded = false;
+  private dirty = false;
 
   constructor(config: NativeReplayConfig) {
     this.config = {
       apiBaseUrl: config.apiBaseUrl.replace(/\/+$/, ""),
       platform: config.platform,
-      buildId: config.buildId ?? `${config.platform}-app`,
+      buildId: (config.buildId ?? `${config.platform}-app`).trim().slice(0, 64) || `${config.platform}-app`,
       funnelStages:
         config.funnelStages && config.funnelStages.length > 0
-          ? config.funnelStages
+          ? [...config.funnelStages]
           : DEFAULT_FUNNEL_STAGES,
       flushImmediateStages: new Set(
         config.flushImmediateStages ?? ["checkout", "paid"]
@@ -159,9 +231,29 @@ export class NativeReplayClient {
       consentCheck: config.consentCheck,
       storage: config.storage,
       queueStorageKey: config.queueStorageKey ?? "rk_native_queue_v1",
-      maxOfflineQueue: config.maxOfflineQueue ?? 25,
+      maxOfflineQueue: clampFiniteInt(config.maxOfflineQueue ?? 25, 1, 200, 25),
+      maxStorageBytes: clampFiniteInt(
+        config.maxStorageBytes ?? DEFAULT_MAX_STORAGE_BYTES,
+        8 * 1024,
+        4 * 1024 * 1024,
+        DEFAULT_MAX_STORAGE_BYTES
+      ),
+      maxRetriesPerBatch: clampFiniteInt(
+        config.maxRetriesPerBatch ?? DEFAULT_MAX_RETRIES_PER_BATCH,
+        1,
+        20,
+        DEFAULT_MAX_RETRIES_PER_BATCH
+      ),
+      requestTimeoutMs: clampFiniteInt(
+        config.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS,
+        50,
+        60_000,
+        DEFAULT_REQUEST_TIMEOUT_MS
+      ),
       flushIntervalMs:
-        config.flushIntervalMs ?? SESSION_REPLAY_LIMITS.heatmapFlushIntervalMs,
+        config.flushIntervalMs !== undefined
+          ? Math.max(0, Math.round(config.flushIntervalMs))
+          : SESSION_REPLAY_LIMITS.heatmapFlushIntervalMs,
       fetchImpl: config.fetchImpl ?? globalThis.fetch,
     };
   }
@@ -175,26 +267,71 @@ export class NativeReplayClient {
     }
   }
 
-  private async hydrateQueue(): Promise<void> {
-    if (this.hydrated || !this.config.storage) {
-      this.hydrated = true;
+  private safeFlush(force = false): void {
+    void this.flush({ force }).catch(() => {
+      // Never emit unhandled promise rejections into host RN apps
+    });
+  }
+
+  private startFlushTimer(): void {
+    if (this.config.flushIntervalMs <= 0 || this.flushTimer || this.backgrounded) {
       return;
     }
-    this.hydrated = true;
-    try {
-      const raw = await this.config.storage.getItem(this.config.queueStorageKey);
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        if (Array.isArray(parsed)) {
+    this.flushTimer = setInterval(() => {
+      this.safeFlush(false);
+    }, this.config.flushIntervalMs);
+    (this.flushTimer as { unref?: () => void }).unref?.();
+  }
+
+  private stopFlushTimer(): void {
+    if (this.flushTimer) {
+      clearInterval(this.flushTimer);
+      this.flushTimer = null;
+    }
+  }
+
+  private hydrateQueue(): Promise<void> {
+    if (this.hydratePromise) return this.hydratePromise;
+    if (!this.config.storage) {
+      this.hydratePromise = Promise.resolve();
+      return this.hydratePromise;
+    }
+    this.hydratePromise = (async () => {
+      try {
+        const raw = await this.config.storage!.getItem(this.config.queueStorageKey);
+        if (!raw) return;
+        const parsed: unknown = JSON.parse(raw);
+        if (!Array.isArray(parsed)) return;
+        const restored: QueuedBatchEntry[] = [];
+        for (const item of parsed) {
+          if (!item || typeof item !== "object") continue;
+          const rec = item as Record<string, unknown>;
+          if (rec.batch && typeof rec.batch === "object") {
+            restored.push({
+              batch: rec.batch as HeatmapBatchInput,
+              attempts:
+                typeof rec.attempts === "number" && Number.isFinite(rec.attempts)
+                  ? Math.max(0, Math.floor(rec.attempts))
+                  : 0,
+            });
+          } else if (typeof rec.sessionId === "string" && typeof rec.path === "string") {
+            restored.push({
+              batch: item as HeatmapBatchInput,
+              attempts: 0,
+            });
+          }
+        }
+        if (restored.length > 0) {
           this.offlineQueue = [
-            ...parsed.slice(-this.config.maxOfflineQueue),
+            ...restored.slice(-this.config.maxOfflineQueue),
             ...this.offlineQueue,
           ].slice(-this.config.maxOfflineQueue);
         }
+      } catch {
+        // Ignore corrupt storage
       }
-    } catch {
-      // Ignore corrupt storage
-    }
+    })();
+    return this.hydratePromise;
   }
 
   private async persistQueue(): Promise<void> {
@@ -202,14 +339,34 @@ export class NativeReplayClient {
     try {
       if (this.offlineQueue.length === 0) {
         await this.config.storage.removeItem(this.config.queueStorageKey);
-      } else {
-        await this.config.storage.setItem(
-          this.config.queueStorageKey,
-          JSON.stringify(this.offlineQueue.slice(-this.config.maxOfflineQueue))
-        );
+        return;
+      }
+      if (this.offlineQueue.length > this.config.maxOfflineQueue) {
+        this.offlineQueue = this.offlineQueue.slice(-this.config.maxOfflineQueue);
+      }
+      let serialized = JSON.stringify(this.offlineQueue);
+      while (
+        serialized.length > this.config.maxStorageBytes &&
+        this.offlineQueue.length > 1
+      ) {
+        this.offlineQueue.shift();
+        serialized = JSON.stringify(this.offlineQueue);
+      }
+      if (serialized.length <= this.config.maxStorageBytes) {
+        await this.config.storage.setItem(this.config.queueStorageKey, serialized);
       }
     } catch {
       // Ignore storage quota errors
+    }
+  }
+
+  private enqueuePendingBatches(): void {
+    const batches = this.buildBatches();
+    for (const batch of batches) {
+      this.offlineQueue.push({ batch, attempts: 0 });
+    }
+    if (this.offlineQueue.length > this.config.maxOfflineQueue) {
+      this.offlineQueue = this.offlineQueue.slice(-this.config.maxOfflineQueue);
     }
   }
 
@@ -223,8 +380,14 @@ export class NativeReplayClient {
 
   startSession(options: NativeSessionStartOptions): string | null {
     if (!this.isConsented()) return null;
-    const vw = Math.max(200, Math.round(options.viewportW));
-    const vh = Math.max(200, Math.round(options.viewportH));
+
+    // Preserve any unsent events from the previous session in the offline queue.
+    if (this.session && this.pendingEvents.length > 0) {
+      this.enqueuePendingBatches();
+    }
+
+    const vw = clampFiniteInt(options.viewportW, 200, 10_000, 390);
+    const vh = clampFiniteInt(options.viewportH, 200, 10_000, 844);
     const entryPath = normalizeScreenPath(options.screen);
     const initialStage =
       options.initialStage &&
@@ -235,14 +398,14 @@ export class NativeReplayClient {
     this.session = {
       sessionId: generateNativeSessionId(),
       entryPath,
-      locale: options.locale?.trim().slice(0, 16) ?? null,
-      variant: options.variant?.trim().slice(0, 64) ?? null,
+      locale: sanitizeLocale(options.locale),
+      variant: sanitizeOptionalTag(options.variant, 64),
       utm: {
-        utmSource: options.utm?.utmSource?.slice(0, 80) ?? null,
-        utmMedium: options.utm?.utmMedium?.slice(0, 80) ?? null,
-        utmCampaign: options.utm?.utmCampaign?.slice(0, 80) ?? null,
-        utmContent: options.utm?.utmContent?.slice(0, 80) ?? null,
-        utmTerm: options.utm?.utmTerm?.slice(0, 80) ?? null,
+        utmSource: sanitizeOptionalTag(options.utm?.utmSource, 80),
+        utmMedium: sanitizeOptionalTag(options.utm?.utmMedium, 80),
+        utmCampaign: sanitizeOptionalTag(options.utm?.utmCampaign, 80),
+        utmContent: sanitizeOptionalTag(options.utm?.utmContent, 80),
+        utmTerm: sanitizeOptionalTag(options.utm?.utmTerm, 80),
       },
       deviceType: viewportBucketForWidth(vw),
       viewportW: vw,
@@ -260,15 +423,10 @@ export class NativeReplayClient {
     this.pendingEvents = [];
     this.recentTaps = [];
     this.emittedCount = 0;
+    this.dirty = true;
 
     this.pushEvent({ kind: "screen_view", targetKey: entryPath });
-
-    if (this.config.flushIntervalMs > 0 && !this.flushTimer) {
-      this.flushTimer = setInterval(() => {
-        void this.flush();
-      }, this.config.flushIntervalMs);
-      (this.flushTimer as { unref?: () => void }).unref?.();
-    }
+    this.startFlushTimer();
 
     return this.session.sessionId;
   }
@@ -279,9 +437,10 @@ export class NativeReplayClient {
       return;
     }
     this.emittedCount += 1;
+    this.dirty = true;
     this.pendingEvents.push(item);
     if (this.pendingEvents.length >= 25) {
-      void this.flush();
+      this.safeFlush(false);
     }
   }
 
@@ -310,12 +469,20 @@ export class NativeReplayClient {
     }
     this.pushEvent({ kind: "screen_view", targetKey: normalized });
     if (opts?.stage && this.config.flushImmediateStages.has(opts.stage)) {
-      void this.flush();
+      this.safeFlush(true);
     }
   }
 
   trackTap(opts: NativeTapOptions): void {
     if (!this.session || !this.isConsented()) return;
+    if (
+      !Number.isFinite(opts.x) ||
+      !Number.isFinite(opts.y) ||
+      !Number.isFinite(opts.screenWidth) ||
+      !Number.isFinite(opts.screenHeight)
+    ) {
+      return;
+    }
     const width = Math.max(1, opts.screenWidth);
     const height = Math.max(1, opts.screenHeight);
     const x = Math.max(0, opts.x);
@@ -332,14 +499,20 @@ export class NativeReplayClient {
     ) {
       this.recentTaps.shift();
     }
-    const nearby = this.recentTaps.filter(
-      (t) =>
-        Math.hypot(t.x - x, t.y - y) <= SESSION_REPLAY_LIMITS.rageClickRadiusPx
-    );
+    if (this.recentTaps.length > 20) {
+      this.recentTaps.splice(0, this.recentTaps.length - 20);
+    }
+    let nearbyCount = 0;
+    for (let i = 0; i < this.recentTaps.length; i++) {
+      const t = this.recentTaps[i];
+      if (Math.hypot(t.x - x, t.y - y) <= SESSION_REPLAY_LIMITS.rageClickRadiusPx) {
+        nearbyCount += 1;
+      }
+    }
 
     this.session.clicks += 1;
     let kind: "tap" | "rage_tap" | "dead_click" = "tap";
-    if (nearby.length >= SESSION_REPLAY_LIMITS.rageClickCount) {
+    if (nearbyCount >= SESSION_REPLAY_LIMITS.rageClickCount) {
       kind = "rage_tap";
       this.session.rageClicks += 1;
       this.recentTaps.length = 0;
@@ -368,15 +541,17 @@ export class NativeReplayClient {
       relX: pageXRatio,
       relY,
       pageXRatio,
-      pageY: Math.round(y),
+      pageY: clampFiniteInt(y, 0, 100_000, 0),
     });
   }
 
   trackScroll(scrollPct: number, sectionKey?: string | null): void {
     if (!this.session || !this.isConsented()) return;
+    if (!Number.isFinite(scrollPct)) return;
     const clamped = Math.max(0, Math.min(100, Math.round(scrollPct)));
     if (clamped > this.session.maxScrollPct) {
       this.session.maxScrollPct = clamped;
+      this.dirty = true;
     }
     if (sectionKey) {
       this.pushEvent({
@@ -399,7 +574,7 @@ export class NativeReplayClient {
       targetKey: redactPiiText(name).slice(0, 120),
     });
     if (this.config.flushImmediateStages.has(stage)) {
-      void this.flush();
+      this.safeFlush(true);
     }
   }
 
@@ -407,22 +582,30 @@ export class NativeReplayClient {
     nextState: "active" | "background" | "inactive" | string
   ): void {
     if (nextState === "background" || nextState === "inactive") {
-      void this.flush();
+      this.backgrounded = true;
+      this.stopFlushTimer();
+      this.safeFlush(true);
     } else if (nextState === "active") {
-      void this.flush();
+      this.backgrounded = false;
+      if (this.session) {
+        this.startFlushTimer();
+      }
+      this.safeFlush(true);
     }
   }
 
-  private buildBatch(): HeatmapBatchInput | null {
+  private buildBatches(): HeatmapBatchInput[] {
     const s = this.session;
-    if (!s) return null;
+    if (!s) return [];
     const events = this.pendingEvents;
+    const wasDirty = this.dirty;
     this.pendingEvents = [];
+    this.dirty = false;
     const durationMs = Math.min(
       SESSION_REPLAY_LIMITS.maxSessionDurationMs,
       Math.max(0, Date.now() - s.startedAtMs)
     );
-    return {
+    const makeBatch = (slice: HeatmapEventItemInput[]): HeatmapBatchInput => ({
       sessionId: s.sessionId,
       path: s.entryPath,
       platform: this.config.platform,
@@ -446,11 +629,50 @@ export class NativeReplayClient {
       ctaLabel: s.ctaLabel,
       furthestStage: s.furthestStage,
       lastPath: s.lastPath,
-      events,
-    };
+      events: slice,
+    });
+
+    if (events.length === 0) {
+      return wasDirty ? [makeBatch([])] : [];
+    }
+
+    const maxPerBatch = SESSION_REPLAY_LIMITS.maxHeatmapEventsPerBatch;
+    const batches: HeatmapBatchInput[] = [];
+    for (let i = 0; i < events.length; i += maxPerBatch) {
+      batches.push(makeBatch(events.slice(i, i + maxPerBatch)));
+    }
+    return batches;
   }
 
-  async flush(): Promise<{ sent: number; queued: number }> {
+  private async postWithTimeout(
+    url: string,
+    headers: Record<string, string>,
+    body: string
+  ): Promise<Response> {
+    const fetchFn = this.config.fetchImpl;
+    if (typeof fetchFn !== "function") {
+      throw new Error("fetch_unavailable");
+    }
+    if (typeof AbortController === "undefined") {
+      return fetchFn(url, { method: "POST", headers, body });
+    }
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+      controller.abort();
+    }, this.config.requestTimeoutMs);
+    try {
+      return await fetchFn(url, {
+        method: "POST",
+        headers,
+        body,
+        signal: controller.signal,
+      });
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async flush(options?: { force?: boolean }): Promise<{ sent: number; queued: number }> {
     await this.hydrateQueue();
 
     if (!this.isConsented()) {
@@ -460,15 +682,19 @@ export class NativeReplayClient {
       return { sent: 0, queued: 0 };
     }
 
-    const fresh = this.buildBatch();
-    if (fresh && (fresh.events.length > 0 || fresh.durationMs > 0)) {
-      this.offlineQueue.push(fresh);
-      if (this.offlineQueue.length > this.config.maxOfflineQueue) {
-        this.offlineQueue = this.offlineQueue.slice(-this.config.maxOfflineQueue);
-      }
-    }
+    this.enqueuePendingBatches();
 
     if (this.flushing || this.offlineQueue.length === 0) {
+      if (this.offlineQueue.length > 0) {
+        await this.persistQueue();
+      }
+      return { sent: 0, queued: this.offlineQueue.length };
+    }
+
+    // Respect exponential backoff on automatic flushes; explicit flush() or force bypasses cooldown.
+    const bypassCooldown = options?.force !== false;
+    if (!bypassCooldown && Date.now() < this.nextRetryAtMs) {
+      await this.persistQueue();
       return { sent: 0, queued: this.offlineQueue.length };
     }
 
@@ -485,20 +711,51 @@ export class NativeReplayClient {
 
     try {
       while (this.offlineQueue.length > 0) {
-        const next = this.offlineQueue[0];
+        const entry = this.offlineQueue[0];
+        let body: string;
         try {
-          const res = await this.config.fetchImpl(url, {
-            method: "POST",
-            headers,
-            body: JSON.stringify(next),
-          });
-          if (res.ok || res.status === 204 || res.status === 400) {
+          body = JSON.stringify(entry.batch);
+        } catch {
+          this.offlineQueue.shift();
+          continue;
+        }
+        try {
+          const res = await this.postWithTimeout(url, headers, body);
+          if (res.ok) {
             this.offlineQueue.shift();
-            if (res.ok) sent += 1;
+            sent += 1;
+            this.consecutiveFailures = 0;
+            this.nextRetryAtMs = 0;
+          } else if (isPermanentDropStatus(res.status)) {
+            this.offlineQueue.shift();
+            this.consecutiveFailures = 0;
+            this.nextRetryAtMs = 0;
           } else {
+            entry.attempts += 1;
+            if (entry.attempts >= this.config.maxRetriesPerBatch) {
+              this.offlineQueue.shift();
+            }
+            this.consecutiveFailures += 1;
+            const backoff = Math.min(
+              MAX_RETRY_BACKOFF_MS,
+              BASE_RETRY_BACKOFF_MS *
+                Math.pow(2, Math.min(this.consecutiveFailures - 1, 6))
+            );
+            this.nextRetryAtMs = Date.now() + backoff;
             break;
           }
         } catch {
+          entry.attempts += 1;
+          if (entry.attempts >= this.config.maxRetriesPerBatch) {
+            this.offlineQueue.shift();
+          }
+          this.consecutiveFailures += 1;
+          const backoff = Math.min(
+            MAX_RETRY_BACKOFF_MS,
+            BASE_RETRY_BACKOFF_MS *
+              Math.pow(2, Math.min(this.consecutiveFailures - 1, 6))
+          );
+          this.nextRetryAtMs = Date.now() + backoff;
           break;
         }
       }
@@ -511,14 +768,19 @@ export class NativeReplayClient {
   }
 
   reset(): void {
-    if (this.flushTimer) {
-      clearInterval(this.flushTimer);
-      this.flushTimer = null;
-    }
+    this.stopFlushTimer();
     this.session = null;
     this.pendingEvents = [];
     this.recentTaps = [];
     this.emittedCount = 0;
+    this.dirty = false;
+    this.consecutiveFailures = 0;
+    this.nextRetryAtMs = 0;
+  }
+
+  dispose(): void {
+    this.reset();
+    this.offlineQueue = [];
   }
 }
 
