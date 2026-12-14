@@ -141,3 +141,111 @@ test("bot, in-app browser, synthetic click burst, and schema guards", () => {
   });
   assert.equal(batch.platform, "ios");
 });
+
+test("redactPiiText resists ReDoS payloads and scrubs extended PII/credential formats", () => {
+  // ReDoS stress: pathological dot-chains & digit-hyphen chains must run in linear time (<50ms)
+  const dotAttack = "a.".repeat(25_000) + "@invalid";
+  const dotNoAt = "a.".repeat(25_000);
+  const cardAttack = "1-".repeat(25_000) + "!";
+  const t0 = performance.now();
+  assert.equal(redactPiiText(dotAttack), dotAttack);
+  assert.equal(redactPiiText(dotNoAt), dotNoAt);
+  assert.equal(redactPiiText(cardAttack), cardAttack);
+  const elapsedMs = performance.now() - t0;
+  assert.ok(elapsedMs < 150, `ReDoS check took too long: ${elapsedMs.toFixed(1)}ms`);
+
+  // Extended secret & PII patterns
+  const jwt =
+    "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c";
+  const text = `jwt=${jwt} aws=AKIAIOSFODNN7EXAMPLE gh=github_pat_11ABCDEF1234567890abcdef basic=Basic dXNlcjpwYXNzd29yZDEyMw== phones: (555)234-5678 +44 7911 123456 +1 (555) 234-5678 keep ipv4=192.168.100.200 date=2026-12-14 ver=2.0.1`;
+  const scrubbed = redactPiiText(text);
+  assert.ok(!scrubbed.includes("eyJhbGci"));
+  assert.ok(!scrubbed.includes("AKIAIOSFODNN7EXAMPLE"));
+  assert.ok(!scrubbed.includes("github_pat_"));
+  assert.ok(!scrubbed.includes("dXNlcjpwYXNzd29yZDEyMw=="));
+  assert.ok(!scrubbed.includes("(555)234-5678"));
+  assert.ok(!scrubbed.includes("7911 123456"));
+  assert.ok(scrubbed.includes("192.168.100.200"));
+  assert.ok(scrubbed.includes("2026-12-14"));
+  assert.ok(scrubbed.includes("2.0.1"));
+
+  // URL-encoded email in pathname
+  assert.equal(
+    sanitizeReplayUrl("https://example.com/profile/alice%40example.com?tab=info"),
+    "/profile/[email]?tab=info"
+  );
+});
+
+test("validateRrwebEventArray and schemas reject malformed/oversized inputs", () => {
+  assert.equal(
+    validateRrwebEventArray([
+      { type: 2, timestamp: 1700000000000 },
+      { type: "bad", timestamp: 1700000000001 },
+    ]).ok,
+    false
+  );
+  assert.equal(
+    validateRrwebEventArray([{ type: 2, timestamp: Number.NaN }]).ok,
+    false
+  );
+  const oversized = Array.from({ length: 20_001 }, (_, i) => ({
+    type: 3,
+    timestamp: i,
+  }));
+  const tooMany = validateRrwebEventArray(oversized);
+  assert.equal(tooMany.ok, false);
+  if (!tooMany.ok) assert.equal(tooMany.reason, "too_many_events");
+
+  assert.equal(
+    heatmapBatchSchema.safeParse({
+      sessionId: "sess_12345678",
+      path: "/bad\x7fpath",
+      deviceType: "desktop",
+      viewportW: 1200,
+      viewportH: 800,
+      events: [],
+    }).success,
+    false
+  );
+  assert.equal(
+    heatmapBatchSchema.safeParse({
+      sessionId: "sess_12345678",
+      path: "/",
+      deviceType: "desktop",
+      viewportW: 1200,
+      viewportH: 800,
+      events: [{ kind: "click", relX: Number.NaN }],
+    }).success,
+    false
+  );
+  assert.equal(viewportBucketForWidth(Number.NaN), "mobile");
+});
+
+test("micro-benchmark: PII redaction and path resolution throughput", () => {
+  const samples = [
+    "Start free trial",
+    '[data-track-id="hero-cta"]',
+    "Contact alice@example.com for billing",
+    "Order #48192 confirmed on 2026-12-14",
+  ];
+  const t0 = performance.now();
+  for (let i = 0; i < 10_000; i++) {
+    redactPiiText(samples[i & 3]);
+  }
+  const piiMs = performance.now() - t0;
+
+  const resolve = createPathResolver({
+    trackedPaths: ["/", "/pricing", "/signup", "/checkout"],
+    prefixMap: { "/blog/": "/blog" },
+    locales: ["en", "fr", "de", "es", "pt-BR"],
+  });
+  const paths = ["/fr/pricing", "/de/blog/hello", "/internal/replays", "/es/signup"];
+  const t1 = performance.now();
+  for (let i = 0; i < 20_000; i++) {
+    resolve(paths[i & 3]);
+  }
+  const routeMs = performance.now() - t1;
+
+  assert.ok(piiMs < 500, `10k redactPiiText calls took ${piiMs.toFixed(1)}ms`);
+  assert.ok(routeMs < 300, `20k createPathResolver calls took ${routeMs.toFixed(1)}ms`);
+});

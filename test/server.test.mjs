@@ -2,14 +2,19 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { gzipSync } from "node:zlib";
 import {
+  ReplayStorage,
+  buildSafeR2ChunkKey,
+  buildSafeR2Prefix,
   createExpressReplayHandlers,
   createNextReplayHandlers,
   createReplayService,
+  decodeChunkMeta,
   extractApiKey,
   generatePostgresMigrationSql,
   isAllowedReplayOrigin,
   resolvePrivateReplayBucket,
   resolveTableNames,
+  timingSafeCompareStrings,
   validateGzippedRrwebChunk,
   verifyStaticApiKey,
 } from "../dist/server.mjs";
@@ -400,4 +405,283 @@ test("Next.js and Express adapters ingest heatmap + chunk, inspect detail, and d
   );
   assert.equal(statusCode, 200);
   assert.equal(jsonBody.ok, true);
+});
+
+test("security: gzip bomb rejection, timing-safe auth, R2 key traversal guard, and DDL RLS validation", () => {
+  // 10MB of zeros compresses to ~10KB gzip (<256KB limit) but exceeds 2MB decompressed limit
+  const zipBomb = gzipSync(Buffer.alloc(10 * 1024 * 1024, 0x30));
+  assert.ok(zipBomb.length < 32 * 1024);
+  const t0 = performance.now();
+  const bombRes = validateGzippedRrwebChunk(zipBomb);
+  const bombMs = performance.now() - t0;
+  assert.equal(bombRes.ok, false);
+  if (!bombRes.ok) assert.equal(bombRes.reason, "gunzip_failed_or_too_large");
+  assert.ok(bombMs < 150, `Gzip bomb rejection took ${bombMs.toFixed(1)}ms`);
+
+  // Timing-safe constant-length digest comparison across mismatched lengths & unicode
+  assert.equal(timingSafeCompareStrings("short", "much-longer-secret-key"), false);
+  assert.equal(timingSafeCompareStrings("café-secret", "café-secret"), true);
+  assert.equal(extractApiKey({ "x-api-key": "a".repeat(5000) }), null);
+
+  // Oversized chunk meta rejected cleanly without JSON parse DoS
+  assert.equal(decodeChunkMeta({}, "A".repeat(10_000)), null);
+
+  // R2 object key path-traversal & case-insensitive public bucket refusal
+  assert.equal(
+    buildSafeR2ChunkKey("2026-12-14", "sess_safe_1234", 3),
+    "replays/2026-12-14/sess_safe_1234/0003.json.gz"
+  );
+  assert.throws(() => buildSafeR2Prefix("../2026-12-14", "sess_safe_1234"));
+  assert.throws(() => buildSafeR2Prefix("2026-12-14", "../../other"));
+  assert.throws(() => buildSafeR2ChunkKey("2026-12-14", "sess_safe_1234", -1));
+  assert.throws(() => buildSafeR2ChunkKey("2026-12-14", "sess_safe_1234", 999));
+  assert.throws(
+    () =>
+      resolvePrivateReplayBucket(
+        { replayBucketName: "Public-CDN", publicBucketNames: ["public-cdn"] },
+        {}
+      ),
+    /Refusing to write session replays to public bucket/
+  );
+
+  // DDL emits hot composite & partial indexes and blocks unsafe RLS expressions
+  const sql = generatePostgresMigrationSql({ tablePrefix: "perf_" });
+  assert.ok(sql.includes("perf_session_replay_started_idx"));
+  assert.ok(sql.includes("perf_session_replay_path_device_started_idx"));
+  assert.ok(sql.includes("perf_session_replay_rage_started_idx"));
+  assert.ok(sql.includes("perf_heatmap_event_path_kind_created_idx"));
+  assert.ok(sql.includes("perf_heatmap_event_section_view_idx"));
+  assert.throws(() =>
+    generatePostgresMigrationSql({
+      enableRls: true,
+      rlsPolicyExpression: "true; DROP TABLE users;--",
+    })
+  );
+});
+
+test("security & reliability: streaming body 413 DoS guard, R2 concurrent read/delete, and batched TTL purge", async () => {
+  const db = createMockDb();
+  const service = createReplayService({
+    db,
+    tablePrefix: "demo_",
+    siteOrigin: "https://example.com",
+    allowedOrigins: ["https://example.com"],
+    mcpKey: "secret-key",
+  });
+  const nextHandlers = createNextReplayHandlers(service, {
+    authorizeAdmin: () => {
+      throw new Error("auth db down");
+    },
+  });
+
+  // Streaming oversized body must abort early with 413 without consuming unbounded chunks
+  let chunksPulled = 0;
+  const giantStream = new ReadableStream({
+    pull(controller) {
+      chunksPulled += 1;
+      controller.enqueue(new Uint8Array(64 * 1024));
+      if (chunksPulled >= 100) controller.close();
+    },
+  });
+  const bigReq = new Request("https://example.com/api/replays/heatmap", {
+    method: "POST",
+    headers: {
+      origin: "https://example.com",
+      "user-agent":
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/128.0.0.0 Safari/537.36",
+    },
+    body: giantStream,
+    duplex: "half",
+  });
+  const res413 = await nextHandlers.handleHeatmapPost(bigReq);
+  assert.equal(res413.status, 413);
+  assert.ok(chunksPulled <= 4, `Expected early stream abort, pulled ${chunksPulled} chunks`);
+
+  // Throwing authorizeAdmin fails closed with 401
+  const errAuthRes = await nextHandlers.handleListReplaysGet(
+    new Request("https://example.com/api/internal/replays?__proto__=polluted")
+  );
+  assert.equal(errAuthRes.status, 401);
+  assert.equal(({}).polluted, undefined);
+
+  // PII scrubbing on UTM tags, variant, and navigation query params on ingest
+  await service.ingestHeatmapBatch(
+    {
+      sessionId: "sess_pii_check_1",
+      path: "/",
+      platform: "web",
+      buildId: "web",
+      variant: "alice@example.com",
+      utmCampaign: "user_alice@example.com",
+      deviceType: "desktop",
+      viewportW: 1280,
+      viewportH: 800,
+      durationMs: 1000,
+      maxScrollPct: 20,
+      clickCount: 0,
+      rageClickCount: 0,
+      deadClickCount: 0,
+      ctaClicked: false,
+      furthestStage: "entry",
+      events: [
+        {
+          kind: "navigation",
+          targetKey: "https://example.com/pricing?token=secret&utm_source=ads",
+        },
+      ],
+    },
+    { country: "US", inAppBrowser: null }
+  );
+  const savedSess = db.sessions.get("sess_pii_check_1");
+  assert.equal(savedSess.variant, "[email]");
+  assert.ok(!savedSess.utm_campaign.includes("alice@example.com"));
+  assert.equal(db.events[0].target_key, "/pricing?utm_source=ads");
+
+  // R2 storage concurrent read ignores unsafe keys and deletes paginated pages
+  const gz0 = gzipSync(Buffer.from(JSON.stringify([{ type: 2, timestamp: 100 }])));
+  const gz1 = gzipSync(Buffer.from(JSON.stringify([{ type: 3, timestamp: 200 }])));
+  const deletedKeys = [];
+  let listCalls = 0;
+  const mockS3 = {
+    async send(cmd) {
+      const name = cmd.constructor.name;
+      if (name === "ListObjectsV2Command") {
+        listCalls += 1;
+        if (listCalls === 1) {
+          return {
+            Contents: [
+              { Key: "replays/2026-12-14/sess_r2_0001/0000.json.gz" },
+              { Key: "replays/2026-12-14/sess_r2_0001/0001.json.gz" },
+              { Key: "replays/2026-12-14/sess_r2_0001/../../evil.json.gz" },
+            ],
+            IsTruncated: false,
+          };
+        }
+        return {
+          Contents: [
+            { Key: "replays/2026-12-14/sess_r2_0001/0000.json.gz" },
+          ],
+          IsTruncated: false,
+        };
+      }
+      if (name === "GetObjectCommand") {
+        const buf = cmd.input.Key.endsWith("0000.json.gz") ? gz0 : gz1;
+        return { Body: { transformToByteArray: async () => buf } };
+      }
+      if (name === "DeleteObjectsCommand") {
+        for (const o of cmd.input.Delete.Objects) deletedKeys.push(o.Key);
+        return {};
+      }
+      return {};
+    },
+  };
+  const storage = new ReplayStorage({
+    db,
+    tables: resolveTableNames("demo_"),
+    r2: { replayBucketName: "private-replays", s3Client: mockS3 },
+    env: {},
+  });
+  const evs = await storage.readEvents({
+    sessionId: "sess_r2_0001",
+    datePrefix: "2026-12-14",
+    storageBackend: "r2",
+  });
+  assert.equal(evs.length, 2);
+  await storage.deleteR2Chunks({
+    sessionId: "sess_r2_0001",
+    datePrefix: "2026-12-14",
+  });
+  assert.deepEqual(deletedKeys, [
+    "replays/2026-12-14/sess_r2_0001/0000.json.gz",
+  ]);
+
+  // Batched TTL purge cleans R2 sessions before deleting exact session IDs and batches heatmap deletes
+  const deletedSessionBatches = [];
+  let expiredLeft = [
+    { session_id: "exp_sess_0001", r2_date_prefix: "2026-11-01", storage_backend: "postgres" },
+    { session_id: "exp_sess_0002", r2_date_prefix: "2026-11-01", storage_backend: "postgres" },
+    { session_id: "exp_sess_0003", r2_date_prefix: "2026-11-01", storage_backend: "postgres" },
+  ];
+  let heatmapExpired = 5;
+  const purgeDb = {
+    async query(sql, params = []) {
+      const s = sql.replace(/\s+/g, " ").trim();
+      if (s.startsWith("SELECT session_id, r2_date_prefix")) {
+        const batch = expiredLeft.splice(0, params[0]);
+        return { rows: batch, rowCount: batch.length };
+      }
+      if (s.includes("DELETE FROM p_session_replay WHERE session_id = ANY")) {
+        deletedSessionBatches.push(params[0]);
+        return { rows: [], rowCount: params[0].length };
+      }
+      if (s.includes("DELETE FROM p_heatmap_event WHERE id IN")) {
+        const take = Math.min(heatmapExpired, params[0]);
+        heatmapExpired -= take;
+        return { rows: [], rowCount: take };
+      }
+      return { rows: [], rowCount: 0 };
+    },
+  };
+  const purgeSvc = createReplayService({
+    db: purgeDb,
+    tablePrefix: "p_",
+    siteOrigin: "https://example.com",
+  });
+  const purged = await purgeSvc.purgeExpiredReplays({
+    sessionBatchSize: 2,
+    heatmapBatchSize: 2,
+    maxBatches: 10,
+  });
+  assert.equal(purged.deletedSessions, 3);
+  assert.equal(purged.deletedHeatmapEvents, 5);
+  assert.equal(deletedSessionBatches.length, 2);
+  assert.deepEqual(deletedSessionBatches[0], ["exp_sess_0001", "exp_sess_0002"]);
+  assert.deepEqual(deletedSessionBatches[1], ["exp_sess_0003"]);
+});
+
+test("micro-benchmark: single-pass funnel overview & heatmap aggregation on 10,000 sessions", async () => {
+  const stages = ["entry", "engage", "signup", "paywall", "checkout", "paid"];
+  const paths = ["/", "/pricing", "/signup"];
+  const devices = ["mobile", "tablet", "desktop"];
+  const bigRows = Array.from({ length: 10_000 }, (_, i) => ({
+    path: paths[i % 3],
+    platform: i % 5 === 0 ? "ios" : "web",
+    device_type: devices[i % 3],
+    duration_ms: (i % 120) * 1000,
+    max_scroll_pct: i % 101,
+    viewport_h: 844,
+    click_count: i % 8,
+    rage_click_count: i % 15 === 0 ? 1 : 0,
+    dead_click_count: i % 9 === 0 ? 1 : 0,
+    cta_clicked: i % 4 === 0,
+    furthest_stage: stages[i % stages.length],
+    has_replay: i % 2 === 0,
+  }));
+  const benchDb = {
+    async query(sql) {
+      if (sql.includes("FROM b_session_replay")) {
+        return { rows: bigRows, rowCount: bigRows.length };
+      }
+      return { rows: [], rowCount: 0 };
+    },
+  };
+  const svc = createReplayService({
+    db: benchDb,
+    tablePrefix: "b_",
+    siteOrigin: "https://example.com",
+    funnelStages: stages,
+  });
+
+  const t0 = performance.now();
+  const overview = await svc.getFunnelOverview({ days: 7 });
+  const overviewMs = performance.now() - t0;
+
+  const t1 = performance.now();
+  const heatmap = await svc.getHeatmapSummary({ path: "/", days: 7 });
+  const heatmapMs = performance.now() - t1;
+
+  assert.equal(overview.totalSessions, 10_000);
+  assert.equal(heatmap.totalSessions, 10_000);
+  assert.ok(overviewMs < 150, `10k funnel overview took ${overviewMs.toFixed(1)}ms`);
+  assert.ok(heatmapMs < 100, `10k heatmap summary took ${heatmapMs.toFixed(1)}ms`);
 });

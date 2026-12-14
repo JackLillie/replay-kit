@@ -36,6 +36,10 @@ for (const entry of ENTRIES) {
   const common = {
     entryPoints: [path.join(ROOT, entry.file)],
     bundle: true,
+    treeShaking: true,
+    minifySyntax: true,
+    minifyWhitespace: true,
+    minifyIdentifiers: entry.name === "web" || entry.name === "native",
     external: EXTERNAL,
     target: "es2022",
     jsx: "automatic",
@@ -60,8 +64,12 @@ for (const entry of ENTRIES) {
 }
 
 execFileSync(
-  path.join(ROOT, "node_modules/.bin/tsc"),
-  ["-p", path.join(ROOT, "tsconfig.build.json")],
+  process.execPath,
+  [
+    path.join(ROOT, "node_modules/typescript/bin/tsc"),
+    "-p",
+    path.join(ROOT, "tsconfig.build.json"),
+  ],
   { stdio: "inherit", cwd: ROOT }
 );
 
