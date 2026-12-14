@@ -2,15 +2,15 @@
 
 Session replays and heatmaps in your own Postgres. No third-party script or analytics cluster. Ask your AI editor why users drop off.
 
-![replay-kit session replay playback and live click heatmap](./assets/hero.gif)
+![A recorded visit replays: the visitor types a promo code, clicks Apply five times, and the rage click shows on the timeline and then on the heatmap](./assets/hero.gif)
 
 - **First-party web capture (`replay-kit/web`)**: records clicks, rage clicks, dead clicks, scroll depth, section dwell, and funnel milestones on every visit, then lazily loads `rrweb` and `fflate` for sampled DOM replays without adding replay bytes to the initial bundle.
 - **Postgres-backed storage (`replay-kit/server`)**: generates three prefixed PostgreSQL tables (`session_replay`, `session_replay_chunk`, `heatmap_event`) with gzipped `BYTEA` chunks, optional private Cloudflare R2/S3 offload, 30-day TTL purging, and Next.js App Router or Express handlers.
-- **Drop-in internal dashboards (`replay-kit/ui`)**: ships `<InternalAdminShell />`, a 3-pane `<ReplayDashboard />` with timeline markers, and a live-iframe `<HeatmapDashboard />` with click, rage, dead-click, fold-line, and scroll-depth overlays.
+- **Dashboards for your internal admin (`replay-kit/ui`)**: `<ReplayDashboard />` lists sessions, plays the recording, and lays every click, rage click, dead click and funnel step on a timeline you can jump around. `<HeatmapDashboard />` draws the same events over the live page. Light and dark themes, one optional accent colour, no fonts or scripts fetched.
 - **Stateless MCP server (`replay-kit/mcp`)**: exposes four read-only Streamable HTTP tools (`funnel_overview`, `heatmap_summary`, `list_replays`, `inspect_replay`) over static API key auth so Claude Code, Cursor, or Codex can inspect drop-offs directly.
 - **React Native client (`replay-kit/native`)**: pure TypeScript screen tracking, normalized tap heatmaps, rage-tap detection, and an offline AsyncStorage queue with zero native module linking.
 
-## Five-Minute Quickstart (Next.js App Router)
+## Five-minute quickstart (Next.js App Router)
 
 Install the package and the optional browser recording peer dependencies (`zod` is required by `replay-kit/core` and `replay-kit/server`):
 
@@ -159,26 +159,68 @@ Set `INTERNAL_REPLAYS_MCP_KEY` in your server environment, then point any Stream
 
 Ask your editor questions like "Show funnel drop-off over the last 7 days and inspect three sessions with rage clicks."
 
-## Screenshots
+## What it looks like
 
-### Session Replay Player
+A visitor hammers "Apply code". The red mark on the timeline is the rage click, the grey box is a field marked `data-replay-block`, and the typed promo code is masked:
 
-![ReplayDashboard playing a recorded session with event timeline markers](./assets/replay-dashboard.png)
+![Replay dashboard: session list, the recorded page, and a timeline with one red rage click](./assets/replay-dashboard.png)
 
-### Live Heatmap Overlay
+The same page as a heatmap. Blue is clicks, red is rage clicks, amber is dead clicks:
 
-![HeatmapDashboard showing click, rage-click, dead-click, fold line, and scroll depth overlays](./assets/heatmap-dashboard.png)
+![Heatmap dashboard: the checkout form with a red hotspot on the Apply code button](./assets/heatmap-dashboard.png)
 
-### MCP JSON-RPC Output
+### What your AI editor gets
 
-Real HTTP response from `createNextMcpHandler` calling `funnel_overview` and `inspect_replay`:
+This is the real response of `inspect_replay` for that session, from `createNextMcpHandler` (timeline shortened):
 
-![Real HTTP JSON-RPC output from replay-kit/mcp](./assets/mcp-output.png)
+```json
+{
+  "narrative": "desktop visitor from GB landed on /plans.html (en), spent 15s, scrolled to 99%, made 9 click/tap(s) (1 rage, 0 dead), reached stage \"paywall\" and exited on /plans.html?utm_source=newsletter&utm_campaign=winter-packs.",
+  "timeline": [
+    {
+      "at": "00:00",
+      "kind": "navigation",
+      "detail": "/plans.html?utm_source=newsletter&utm_campaign=winter-packs"
+    },
+    {
+      "at": "00:03",
+      "kind": "click",
+      "detail": "hero choose plan"
+    },
+    {
+      "at": "00:10",
+      "kind": "click",
+      "detail": "apply promo"
+    },
+    {
+      "at": "00:11",
+      "kind": "click",
+      "detail": "apply promo"
+    },
+    {
+      "at": "00:11",
+      "kind": "click",
+      "detail": "apply promo"
+    },
+    {
+      "at": "00:11",
+      "kind": "rage_click",
+      "detail": "apply promo"
+    },
+    {
+      "at": "00:11",
+      "kind": "click",
+      "detail": "apply promo"
+    }
+  ],
+  "replayUrl": "https://cairntopo.example/internal/replays?session=88e512325b644af69527eb1c172cbd81"
+}
+```
 
-## Privacy Model
+## Privacy model
 
 - **Anonymous session IDs only**: sessions use an ephemeral random ID in `sessionStorage` capped at 20 minutes. The schema has no `user_id`, email, or IP address columns.
-- **Masking and blocking by default**: `maskAllInputs` defaults to `true` (all inputs mask to asterisks before compression), sensitive fields (`password`, `email`, `tel`, card/token names) are always masked, and subtrees matching `[data-replay-block]` or `.rr-block` are excluded from rrweb snapshots and click selector inspection.
+- **Masking and blocking by default**: `maskAllInputs` defaults to `true` (all inputs mask to asterisks before compression), sensitive fields (`password`, `email`, `tel`, card/token names) are always masked, and subtrees matching `[data-replay-block]` or `.rr-block` are excluded from rrweb snapshots (the player shades `.rr-block` areas so they read as hidden, not broken) and click selector inspection.
 - **Linear-time PII redaction**: `redactPiiText` scrubs emails (including URL-encoded `%40`), bearer/basic headers, JWTs, common secret key prefixes, SSNs, Luhn-valid card numbers, and phone numbers from URLs, UTM tags, CTA labels, and selectors.
 - **Opt-out and bot filtering**: respects browser Global Privacy Control (`navigator.globalPrivacyControl`), supports a `consentCheck` predicate that stops recording and clears pending buffers immediately on withdrawal, and drops bots, prefetches, headless automation browsers, and synthetic `(0, 0)` click bursts.
 - **Private storage and retention**: chunks stay in private Postgres `BYTEA` or a dedicated private R2 bucket (`resolvePrivateReplayBucket` refuses configured public bucket names). Rows expire after 30 days by default via `purgeExpiredReplays()`.
@@ -195,7 +237,7 @@ Every cell below links to the vendor's published documentation or license file.
 | MCP server for AI editors | Built-in stateless Streamable HTTP handler (`replay-kit/mcp`) on your app with static API key auth | Hosted MCP endpoint at `mcp.posthog.com/mcp` ([docs](https://posthog.com/docs/model-context-protocol)) | Local `stdio` MCP app connecting to your OpenReplay instance ([docs](https://docs.openreplay.com/en/mcp/)) | Local `npx` MCP server `@microsoft/clarity-mcp-server` ([repo](https://github.com/microsoft/clarity-mcp-server)) |
 | React Native | Pure TypeScript tap heatmaps, screen funnel, and offline queue; zero native linking (no native video replay) | Official `posthog-react-native` SDK with mobile session replay ([docs](https://posthog.com/docs/session-replay), [RN docs](https://posthog.com/docs/libraries/react-native)) | Official React Native SDK ([docs](https://docs.openreplay.com/en/rn-sdk/)) | Official `@microsoft/react-native-clarity` SDK (RN 0.64+; requires native build / EAS Build, no Expo Go) ([docs](https://learn.microsoft.com/en-us/clarity/mobile-sdk/react-native-sdk)) |
 
-## Local In-Browser Demo
+## Run the demo locally
 
 The `demo/` directory contains a static browser demo running the real `replay-kit/web` recorder and `replay-kit/ui` dashboards against an in-browser store (no backend required):
 

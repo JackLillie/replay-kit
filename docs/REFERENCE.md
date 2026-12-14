@@ -11,7 +11,7 @@ Detailed configuration reference for all six subpaths of `replay-kit`.
 | `replay-kit/mcp` | Node.js | Stateless Streamable HTTP MCP handlers (`createNextMcpHandler`, `createExpressMcpHandler`, `handleMcpJsonRpcMessage`) with four read-only tools |
 | `replay-kit/web` | Browser (React) | `<FunnelReplayHost />`, `markReplayMilestone`, `startReplayRecorder`, element selector and PII masking utilities, transport with beacon trimming and circuit breaker |
 | `replay-kit/native` | React Native (iOS and Android) | `createNativeReplayClient` for pure TypeScript screen tracking, normalized tap heatmaps, rage-tap/dead-tap detection, funnel milestones, and offline retry queue |
-| `replay-kit/ui` | Browser (React) | Self-styled `<InternalAdminShell />`, 3-pane `<ReplayDashboard />`, and live-iframe `<HeatmapDashboard />` |
+| `replay-kit/ui` | Browser (React) | Self-styled `<InternalAdminShell />`, `<ReplayDashboard />` (session list, player, event timeline), and live-iframe `<HeatmapDashboard />` |
 
 ## PostgreSQL Schema and Migrations
 
@@ -201,7 +201,7 @@ AppState.addEventListener("change", (state) => {
 
 ## Internal Dashboards (`replay-kit/ui`)
 
-Wrap `/internal/replays` and `/internal/heatmaps` with `<InternalAdminShell />`, `<ReplayDashboard />`, and `<HeatmapDashboard />`. Add `robots: { index: false, follow: false }` on the internal layout and `Disallow: /internal/` in `robots.txt`.
+Wrap `/internal/replays` and `/internal/heatmaps` with `<InternalAdminShell />`, `<ReplayDashboard />`, and `<HeatmapDashboard />`. `<InternalAdminShell />` takes `theme="light" | "dark"` (light by default) and an optional `accentColor` for the playhead and the primary button; without it the accent is the text colour. Add `robots: { index: false, follow: false }` on the internal layout and `Disallow: /internal/` in `robots.txt`.
 
 All internal API responses also send `X-Robots-Tag: noindex, nofollow`, `Cache-Control: private, no-store`, and `X-Content-Type-Options: nosniff`.
 

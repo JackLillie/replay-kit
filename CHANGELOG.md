@@ -16,6 +16,12 @@ All notable changes to `replay-kit` are documented in this file.
 - **Server (`replay-kit/server`)**: Added composite and partial PostgreSQL indexes in DDL output, concurrent bounded R2 chunk reads and paginated R2 deletes, single-pass funnel and heatmap aggregation, and batched TTL purging (`purgeExpiredReplays`) that cleans R2 objects before deleting session rows.
 - **UI (`replay-kit/ui`)**: Fixed dashboard fetch race conditions using request IDs and `AbortController`, resolved stale closures on keyboard and playback controls, ensured `rrweb` Replayer instances and canvas backing buffers are destroyed on unmount, memoized heatmap selector bounding-box lookups per redraw, and guarded cross-origin iframe `contentDocument` access.
 
+### Dashboards and event timing
+- **UI (`replay-kit/ui`)**: Redesigned both dashboards. Sessions are a table, the recorded page fills the pane, and every event sits on a five-lane timeline (clicks, rage clicks, dead clicks, pages and sections, funnel steps) with a log that follows playback. Light theme by default, `theme="dark"` available; `accentColor` is optional and defaults to the text colour. The heatmap preview scales to fit its pane, has a colour key, and draws rage and dead clicks above ordinary clicks. Layout holds at 390px.
+- **Event times**: Each click and funnel event now carries `tMs`, its time since the visit started. The server dates events and the session start from it, so events no longer bunch at the moment their batch arrived. Older clients that send no `tMs` behave as before. No schema change.
+- **Clock alignment**: The recorder writes one `rk-clock` custom event so the dashboard can line the timeline up with the recording.
+- **Player**: Areas with the class `rr-block` are shaded in replays so hidden fields read as hidden.
+
 ### Build, Tests, and Packaging
 - **Build**: Switched `scripts/build.mjs` to invoke `typescript/bin/tsc` via `process.execPath` for cross-platform builds and enabled minification/tree-shaking across entry bundles.
 - **Tests**: Expanded the test suite to 24 tests covering ReDoS resistance, gzip bombs, streaming 413 guards, R2 traversal checks, JSON-RPC 2.0 compliance, React Native retry/timeout semantics, web transport circuit breaking, SSR safety, and single-pass aggregation micro-benchmarks.
