@@ -1,8 +1,36 @@
 {
   "name": "replay-kit",
-  "version": "0.1.0",
-  "description": "First-party session replays, click/scroll heatmaps, React Native tap analytics, and key-authenticated stateless MCP server.",
+  "version": "0.2.0",
+  "description": "First-party session replays, click/tap/scroll heatmaps, React Native analytics, internal dashboards, and a stateless MCP server backed by PostgreSQL.",
+  "author": "Jack Lillie",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/JackLillie/replay-kit.git"
+  },
+  "homepage": "https://github.com/JackLillie/replay-kit#readme",
+  "bugs": {
+    "url": "https://github.com/JackLillie/replay-kit/issues"
+  },
+  "keywords": [
+    "session-replay",
+    "heatmap",
+    "heatmaps",
+    "rrweb",
+    "postgres",
+    "postgresql",
+    "analytics",
+    "mcp",
+    "model-context-protocol",
+    "react-native",
+    "nextjs",
+    "first-party",
+    "privacy",
+    "funnel"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
   "type": "module",
   "main": "./dist/index.cjs",
   "module": "./dist/index.mjs",
@@ -43,17 +71,22 @@
       "types": "./dist/ui.d.ts",
       "import": "./dist/ui.mjs",
       "require": "./dist/ui.cjs"
-    }
+    },
+    "./package.json": "./package.json"
   },
   "files": [
     "dist",
+    "docs",
     "README.md",
+    "CHANGELOG.md",
     "LICENSE"
   ],
   "scripts": {
     "build": "node scripts/build.mjs",
+    "build:demo": "node demo/build.mjs",
     "typecheck": "tsc --noEmit",
-    "test": "npm run build && node --test test/*.test.mjs"
+    "test": "npm run build && node --test test/*.test.mjs",
+    "prepublishOnly": "npm run typecheck && npm test"
   },
   "peerDependencies": {
     "@aws-sdk/client-s3": ">=3.0.0",
