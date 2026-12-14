@@ -13,6 +13,25 @@ export function normalizePathname(pathname: string): string {
     : withSlash;
 }
 
+function stripLocaleWithMap(
+  clean: string,
+  localeMap: ReadonlyMap<string, string> | null
+): { locale: string; basePath: string } {
+  if (clean.startsWith("screen:") || !localeMap || localeMap.size === 0) {
+    return { locale: "en", basePath: clean };
+  }
+  const secondSlash = clean.indexOf("/", 1);
+  const first = (secondSlash === -1 ? clean.slice(1) : clean.slice(1, secondSlash)).toLowerCase();
+  const matched = first ? localeMap.get(first) : undefined;
+  if (matched) {
+    return {
+      locale: matched,
+      basePath: secondSlash === -1 ? "/" : clean.slice(secondSlash) || "/",
+    };
+  }
+  return { locale: "en", basePath: clean };
+}
+
 /**
  * Strip an optional leading locale path segment (e.g. `/es/pricing` -> `/pricing`,
  * `/pt-BR/store` -> `/store`). Matches case-insensitively against `locales`.
@@ -22,24 +41,20 @@ export function stripLocalePrefix(
   locales: readonly string[] = []
 ): { locale: string; basePath: string } {
   const clean = normalizePathname(pathname);
-  if (clean.startsWith("screen:")) {
+  if (clean.startsWith("screen:") || locales.length === 0) {
     return { locale: "en", basePath: clean };
   }
-  if (locales.length === 0) {
-    return { locale: "en", basePath: clean };
-  }
-  const localeMap = new Map<string, string>();
-  for (const loc of locales) {
-    localeMap.set(loc.toLowerCase(), loc);
-  }
-  const parts = clean.split("/").filter(Boolean);
-  const first = parts[0]?.toLowerCase();
-  if (first && localeMap.has(first)) {
-    const rest = parts.slice(1);
-    return {
-      locale: localeMap.get(first)!,
-      basePath: rest.length ? `/${rest.join("/")}` : "/",
-    };
+  const secondSlash = clean.indexOf("/", 1);
+  const first = (secondSlash === -1 ? clean.slice(1) : clean.slice(1, secondSlash)).toLowerCase();
+  if (first) {
+    for (let i = 0; i < locales.length; i++) {
+      if (locales[i].toLowerCase() === first) {
+        return {
+          locale: locales[i],
+          basePath: secondSlash === -1 ? "/" : clean.slice(secondSlash) || "/",
+        };
+      }
+    }
   }
   return { locale: "en", basePath: clean };
 }
@@ -74,21 +89,32 @@ export function createPathResolver(
   const trackedSet = new Set(
     (options.trackedPaths ?? []).map((p) => normalizePathname(p))
   );
-  const exactMap = options.exactMap ?? {};
+  const exactMap = new Map(Object.entries(options.exactMap ?? {}));
   const prefixEntries = Object.entries(options.prefixMap ?? {}).sort(
     (a, b) => b[0].length - a[0].length
   );
   const locales = options.locales ?? [];
+  const localeMap =
+    locales.length > 0
+      ? new Map(locales.map((loc) => [loc.toLowerCase(), loc] as const))
+      : null;
   const excluded = options.excludedPrefixes ?? DEFAULT_EXCLUDED_PREFIXES;
 
   return (pathname: string): string | null => {
-    if (isExcludedPath(pathname, excluded, locales)) return null;
-    const { basePath } = stripLocalePrefix(pathname, locales);
+    const clean = normalizePathname(pathname);
+    const { basePath } = stripLocaleWithMap(clean, localeMap);
+    for (let i = 0; i < excluded.length; i++) {
+      const prefix = excluded[i];
+      if (basePath === prefix || basePath.startsWith(`${prefix}/`)) {
+        return null;
+      }
+    }
     if (basePath.startsWith("screen:")) {
       if (trackedSet.size === 0 || trackedSet.has(basePath)) return basePath;
       return null;
     }
-    if (exactMap[basePath]) return exactMap[basePath];
+    const exact = exactMap.get(basePath);
+    if (exact) return exact;
     if (trackedSet.has(basePath)) return basePath;
     for (const [prefix, canonical] of prefixEntries) {
       if (basePath.startsWith(prefix)) return canonical;
@@ -116,7 +142,7 @@ export function maxFunnelStage(
 }
 
 export function viewportBucketForWidth(width: number): ViewportBucket {
-  if (width < 768) return "mobile";
+  if (!Number.isFinite(width) || width < 768) return "mobile";
   if (width < 1100) return "tablet";
   return "desktop";
 }

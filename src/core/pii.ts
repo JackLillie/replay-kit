@@ -1,11 +1,23 @@
 import { DEFAULT_ALLOWED_QUERY_PARAMS } from "./constants";
 
-const EMAIL_RE = /\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi;
-const BEARER_RE = /\b(Bearer\s+)[A-Za-z0-9._~+/=-]{12,}/gi;
-const SECRET_TOKEN_RE = /\b(?:sk|pk|rk|whsec|ghp|gho|xox[baprs]|AIza)[_-]?[A-Za-z0-9_-]{16,}\b/g;
-const SSN_RE = /\b\d{3}-\d{2}-\d{4}\b/g;
-const PHONE_RE = /(?:\+?\d{1,3}[\s.-]?)?(?:\(\d{2,4}\)|\d{2,4})[\s.-]\d{3,4}[\s.-]\d{3,4}\b/g;
-const CARD_CANDIDATE_RE = /\b(?:\d[ -]*?){13,19}\b/g;
+// Bounded, linear-time regexes (ReDoS-safe): lookbehinds prevent quadratic restarts on repeated dots/digits.
+const EMAIL_RE =
+  /(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]{1,64}@(?:[A-Za-z0-9-]{1,63}\.){1,10}[A-Za-z]{2,24}(?![A-Za-z0-9.-])/g;
+const ENCODED_EMAIL_RE =
+  /(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]{1,64}%40(?:[A-Za-z0-9-]{1,63}\.){1,10}[A-Za-z]{2,24}(?![A-Za-z0-9.-])/gi;
+const AUTH_HEADER_RE = /\b((?:Bearer|Basic)\s+)[A-Za-z0-9._~+/=-]{12,}/gi;
+const JWT_RE =
+  /(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}(?![A-Za-z0-9_-])/g;
+const SECRET_TOKEN_RE =
+  /\b(?:(?:sk|pk|rk|whsec|ghp|gho|ghs|ghu|ghr|xox[baprs]|AIza)[_-]?[A-Za-z0-9_-]{16,}|github_pat_[A-Za-z0-9_]{20,}|(?:AKIA|ASIA)[0-9A-Z]{16})\b/g;
+const SSN_RE = /(?<!\d)\d{3}-\d{2}-\d{4}(?!\d)/g;
+const CARD_CANDIDATE_RE = /(?<!\d)\d(?:[ -]?\d){12,18}(?!\d)/g;
+const PHONE_RE =
+  /(?<!\d)(?:\+?\d{1,3}[\s.-])?(?:\(\d{2,4}\)[\s.-]?|\d{2,4}[\s.-])\d{3,4}[\s.-]\d{3,4}(?!\d)/g;
+const INTL_PHONE_RE = /(?<!\d)\+\d{1,3}[\s.-]\d{3,5}[\s.-]\d{4,6}(?!\d)/g;
+const HAS_DIGIT_RE = /\d/;
+const NON_DIGIT_RE = /\D/g;
+const IPV4_LIKE_RE = /^\d{1,3}(?:\.\d{1,3}){3}$/;
 
 function passesLuhn(digits: string): boolean {
   let sum = 0;
@@ -25,28 +37,56 @@ function passesLuhn(digits: string): boolean {
 
 /**
  * Scrub common PII and credential patterns from free-form text, labels,
- * selectors, and query parameter values.
+ * selectors, and query parameter values. Uses strictly linear-time patterns
+ * with fast-path pre-checks to avoid ReDoS and unnecessary regex scans.
  */
 export function redactPiiText(input: string): string {
-  if (!input) return input;
-  let out = input
-    .replace(EMAIL_RE, "[email]")
-    .replace(BEARER_RE, "$1[redacted]")
-    .replace(SECRET_TOKEN_RE, "[secret]")
-    .replace(SSN_RE, "[ssn]");
+  if (typeof input !== "string" || !input) return input;
+  let out = input;
 
-  out = out.replace(CARD_CANDIDATE_RE, (match) => {
-    const digits = match.replace(/\D/g, "");
-    if (digits.length >= 13 && digits.length <= 19 && passesLuhn(digits)) {
-      return "[card]";
+  if (out.includes("@")) {
+    out = out.replace(EMAIL_RE, "[email]");
+  }
+  if (out.includes("%40")) {
+    out = out.replace(ENCODED_EMAIL_RE, "[email]");
+  }
+  if (out.length >= 18) {
+    if (out.includes("eyJ")) {
+      out = out.replace(JWT_RE, "[secret]");
     }
-    return match;
-  });
+    out = out
+      .replace(AUTH_HEADER_RE, "$1[redacted]")
+      .replace(SECRET_TOKEN_RE, "[secret]");
+  }
 
-  out = out.replace(PHONE_RE, (match) => {
-    const digits = match.replace(/\D/g, "");
-    return digits.length >= 10 && digits.length <= 15 ? "[phone]" : match;
-  });
+  if (out.length >= 10 && HAS_DIGIT_RE.test(out)) {
+    if (out.includes("-")) {
+      out = out.replace(SSN_RE, "[ssn]");
+    }
+
+    if (out.length >= 13) {
+      out = out.replace(CARD_CANDIDATE_RE, (match) => {
+        const digits = match.replace(NON_DIGIT_RE, "");
+        if (digits.length >= 13 && digits.length <= 19 && passesLuhn(digits)) {
+          return "[card]";
+        }
+        return match;
+      });
+    }
+
+    out = out.replace(PHONE_RE, (match) => {
+      if (IPV4_LIKE_RE.test(match)) return match;
+      const digits = match.replace(NON_DIGIT_RE, "");
+      return digits.length >= 10 && digits.length <= 15 ? "[phone]" : match;
+    });
+
+    if (out.includes("+")) {
+      out = out.replace(INTL_PHONE_RE, (match) => {
+        const digits = match.replace(NON_DIGIT_RE, "");
+        return digits.length >= 10 && digits.length <= 15 ? "[phone]" : match;
+      });
+    }
+  }
 
   return out;
 }
@@ -61,8 +101,9 @@ export function sanitizeReplayUrl(
   allowedQueryParams: ReadonlySet<string> = DEFAULT_ALLOWED_QUERY_PARAMS,
   fallbackOrigin = "https://example.invalid"
 ): string {
-  if (!rawUrl) return "/";
+  if (typeof rawUrl !== "string" || !rawUrl) return "/";
   const trimmed = rawUrl.trim();
+  if (!trimmed) return "/";
   if (trimmed.startsWith("screen:")) {
     return redactPiiText(trimmed).slice(0, 160);
   }

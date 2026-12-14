@@ -31,7 +31,7 @@ export const replayPathSchema = z
   .trim()
   .min(1)
   .max(160)
-  .regex(/^(?:\/[^\s\x00-\x1f]*|screen:[a-zA-Z0-9_./:-]{1,140})$/);
+  .regex(/^(?:\/[^\s\x00-\x1f\x7f]*|screen:[a-zA-Z0-9_./:-]{1,140})$/);
 
 export const replayStageSchema = z
   .string()
@@ -44,9 +44,9 @@ export const heatmapEventItemSchema = z.object({
   kind: heatmapEventKindSchema,
   targetKey: z.string().trim().max(240).nullable().optional(),
   sectionKey: z.string().trim().max(80).nullable().optional(),
-  relX: z.number().min(0).max(1).nullable().optional(),
-  relY: z.number().min(0).max(1).nullable().optional(),
-  pageXRatio: z.number().min(0).max(1).nullable().optional(),
+  relX: z.number().finite().min(0).max(1).nullable().optional(),
+  relY: z.number().finite().min(0).max(1).nullable().optional(),
+  pageXRatio: z.number().finite().min(0).max(1).nullable().optional(),
   pageY: z.number().int().min(0).max(100_000).nullable().optional(),
   scrollPct: z.number().int().min(0).max(100).nullable().optional(),
   dwellMs: z

@@ -8,35 +8,62 @@ export const AUTOMATION_BRAND_PATTERN =
 
 export const PREFETCH_PURPOSE_PATTERN = /\b(?:prefetch|prerender)\b/i;
 const COUNTRY_CODE_PATTERN = /^[A-Z]{2}$/;
+const IN_APP_INSTAGRAM_RE = /Instagram/i;
+const IN_APP_FACEBOOK_RE = /FBAN|FBAV|FB_IAB/i;
+const IN_APP_TIKTOK_RE = /TikTok|musical_ly|BytedanceWebview/i;
+const IN_APP_SNAPCHAT_RE = /Snapchat/i;
+const IN_APP_LINKEDIN_RE = /LinkedInApp/i;
+const IN_APP_X_RE = /Twitter|X-Client/i;
+
 const SYNTHETIC_ORIGIN_CLICK_THRESHOLD = 3;
+const MAX_HEADER_SCAN_LEN = 1024;
+const MAX_RRWEB_EVENTS_PER_CHUNK = 20_000;
 
 export function isAutomationUserAgent(userAgent: string): boolean {
+  if (typeof userAgent !== "string") return true;
   const ua = userAgent.trim();
   if (!ua) return true;
-  return AUTOMATION_UA_PATTERN.test(ua);
+  return AUTOMATION_UA_PATTERN.test(
+    ua.length > MAX_HEADER_SCAN_LEN ? ua.slice(0, MAX_HEADER_SCAN_LEN) : ua
+  );
 }
 
 export function isAutomationBrandHeader(secChUa: string): boolean {
-  return Boolean(secChUa) && AUTOMATION_BRAND_PATTERN.test(secChUa);
+  if (typeof secChUa !== "string" || !secChUa) return false;
+  return AUTOMATION_BRAND_PATTERN.test(
+    secChUa.length > MAX_HEADER_SCAN_LEN
+      ? secChUa.slice(0, MAX_HEADER_SCAN_LEN)
+      : secChUa
+  );
 }
 
 export function isPrefetchPurpose(purposeHeader: string): boolean {
-  return Boolean(purposeHeader) && PREFETCH_PURPOSE_PATTERN.test(purposeHeader);
+  if (typeof purposeHeader !== "string" || !purposeHeader) return false;
+  return PREFETCH_PURPOSE_PATTERN.test(
+    purposeHeader.length > MAX_HEADER_SCAN_LEN
+      ? purposeHeader.slice(0, MAX_HEADER_SCAN_LEN)
+      : purposeHeader
+  );
 }
 
 export function detectInAppBrowser(userAgent: string): ReplayInAppBrowser | null {
-  const ua = userAgent || "";
-  if (/Instagram/i.test(ua)) return "instagram";
-  if (/FBAN|FBAV|FB_IAB/i.test(ua)) return "facebook";
-  if (/TikTok|musical_ly|BytedanceWebview/i.test(ua)) return "tiktok";
-  if (/Snapchat/i.test(ua)) return "snapchat";
-  if (/LinkedInApp/i.test(ua)) return "linkedin";
-  if (/Twitter|X-Client/i.test(ua)) return "x";
+  if (typeof userAgent !== "string" || !userAgent) return null;
+  const ua =
+    userAgent.length > MAX_HEADER_SCAN_LEN
+      ? userAgent.slice(0, MAX_HEADER_SCAN_LEN)
+      : userAgent;
+  if (IN_APP_INSTAGRAM_RE.test(ua)) return "instagram";
+  if (IN_APP_FACEBOOK_RE.test(ua)) return "facebook";
+  if (IN_APP_TIKTOK_RE.test(ua)) return "tiktok";
+  if (IN_APP_SNAPCHAT_RE.test(ua)) return "snapchat";
+  if (IN_APP_LINKEDIN_RE.test(ua)) return "linkedin";
+  if (IN_APP_X_RE.test(ua)) return "x";
   return null;
 }
 
 export function parseCountryCode(raw: string | null | undefined): string | null {
-  const code = (raw ?? "").trim().toUpperCase();
+  if (typeof raw !== "string") return null;
+  const code = raw.trim().toUpperCase();
   if (!COUNTRY_CODE_PATTERN.test(code) || code === "XX" || code === "T1") {
     return null;
   }
@@ -54,9 +81,11 @@ export interface ClickLikeEvent {
  * or automated scripts.
  */
 export function isSyntheticClickBatch(events: readonly ClickLikeEvent[]): boolean {
+  if (!Array.isArray(events)) return false;
   let originClicks = 0;
   for (const ev of events) {
     if (
+      ev &&
       (ev.kind === "click" ||
         ev.kind === "rage_click" ||
         ev.kind === "dead_click" ||
@@ -66,27 +95,36 @@ export function isSyntheticClickBatch(events: readonly ClickLikeEvent[]): boolea
       ev.pageY === 0
     ) {
       originClicks += 1;
+      if (originClicks >= SYNTHETIC_ORIGIN_CLICK_THRESHOLD) return true;
     }
   }
-  return originClicks >= SYNTHETIC_ORIGIN_CLICK_THRESHOLD;
+  return false;
 }
 
 /**
- * Validate a parsed JSON value as a non-empty rrweb event array.
+ * Validate a parsed JSON value as a bounded, non-empty rrweb event array.
  */
 export function validateRrwebEventArray(
   parsed: unknown
 ): { ok: true; eventCount: number } | { ok: false; reason: string } {
   if (!Array.isArray(parsed)) return { ok: false, reason: "not_event_array" };
   if (parsed.length === 0) return { ok: false, reason: "empty_event_array" };
-  const first = parsed[0] as Record<string, unknown> | null;
-  if (
-    !first ||
-    typeof first !== "object" ||
-    typeof first.type !== "number" ||
-    typeof first.timestamp !== "number"
-  ) {
-    return { ok: false, reason: "invalid_rrweb_events" };
+  if (parsed.length > MAX_RRWEB_EVENTS_PER_CHUNK) {
+    return { ok: false, reason: "too_many_events" };
+  }
+  for (let i = 0; i < parsed.length; i++) {
+    const ev = parsed[i] as Record<string, unknown> | null;
+    if (
+      !ev ||
+      typeof ev !== "object" ||
+      Array.isArray(ev) ||
+      typeof ev.type !== "number" ||
+      !Number.isFinite(ev.type) ||
+      typeof ev.timestamp !== "number" ||
+      !Number.isFinite(ev.timestamp)
+    ) {
+      return { ok: false, reason: "invalid_rrweb_events" };
+    }
   }
   return { ok: true, eventCount: parsed.length };
 }
