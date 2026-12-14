@@ -288,29 +288,39 @@ export function HeatmapDashboard(props: HeatmapDashboardProps) {
     const unit = 1 / Math.max(0.2, fit);
     const weight = (kind: string) =>
       kind === "rage_click" || kind === "rage_tap" ? 2 : kind === "dead_click" ? 1 : 0;
-    const placed: Array<{ x: number; y: number; w: number }> = [];
+    const clicksOn = new Map<string, number>();
+    for (const c of data.clickClusters) clicksOn.set(c.targetKey, c.clicks);
+    const placed: Array<{ x: number; y: number; w: number; n: number }> = [];
     for (const pt of data.points) {
       const pos = resolvePoint(pt);
-      if (pos) placed.push({ ...pos, w: weight(pt.kind) });
+      if (pos) {
+        placed.push({ ...pos, w: weight(pt.kind), n: clicksOn.get(pt.targetKey ?? "") ?? 1 });
+      }
     }
-    const blob = (x: number, y: number, stops: Array<[number, string]>) => {
-      const grad = drawCtx.createRadialGradient(x, y, 2, x, y, radius);
+    const blob = (x: number, y: number, stops: Array<[number, string]>, r = radius) => {
+      const grad = drawCtx.createRadialGradient(x, y, 2, x, y, r);
       for (const [at, colour] of stops) grad.addColorStop(at, colour);
       drawCtx.fillStyle = grad;
       drawCtx.beginPath();
-      drawCtx.arc(x, y, radius, 0, Math.PI * 2);
+      drawCtx.arc(x, y, r, 0, Math.PI * 2);
       drawCtx.fill();
     };
-    // Ordinary clicks: one click is faint, many on the same spot build up to solid.
-    // The light core keeps them visible on dark buttons as well as on white.
+    // Ordinary clicks: the more clicks an element took, the wider its heat spreads, and
+    // clicks on the same spot build up to solid. The light core shows on dark buttons too.
     for (const p of placed) {
       if (p.w !== 0) continue;
-      blob(p.x, p.y, [
-        [0, "rgba(186, 214, 255, 0.6)"],
-        [0.2, "rgba(31, 111, 235, 0.42)"],
-        [0.55, "rgba(31, 111, 235, 0.16)"],
-        [1, "rgba(31, 111, 235, 0)"],
-      ]);
+      const spread = Math.min(1.9, 1 + 0.25 * Math.log2(Math.max(1, p.n)));
+      blob(
+        p.x,
+        p.y,
+        [
+          [0, "rgba(196, 220, 255, 0.85)"],
+          [0.16 / spread, "rgba(31, 111, 235, 0.5)"],
+          [0.55, "rgba(31, 111, 235, 0.17)"],
+          [1, "rgba(31, 111, 235, 0)"],
+        ],
+        radius * spread
+      );
     }
     // Clear the blue from under problem clicks, so red reads as red and amber as amber.
     const problems = placed.filter((p) => p.w > 0).sort((a, b) => a.w - b.w);
@@ -429,12 +439,15 @@ export function HeatmapDashboard(props: HeatmapDashboardProps) {
         if (!rect) return;
         const right = rect.left + rect.width;
         const midY = rect.top + rect.height / 2;
-        // Outside the element first: above its right end, beside it, above its left end.
+        // Outside the element first: above its right end, beside it, above its left end, under it.
+        const bottom = rect.top + rect.height;
         const outside: Array<[number, number]> = [
           [right - half, rect.top - half - gap],
           [right + half + gap, midY],
           [rect.left - half - gap, midY],
           [rect.left + half, rect.top - half - gap],
+          [right - half, bottom + half + gap],
+          [rect.left + half, bottom + half + gap],
         ];
         let spot = outside.find(([cx, cy]) => isFree(rect.el, cx, cy));
         if (!spot) {
@@ -670,6 +683,7 @@ export function HeatmapDashboard(props: HeatmapDashboardProps) {
         </div>
 
         <aside className="rk-pane-side" aria-label="Heatmap numbers">
+          <p className="rk-heat-hint">Scroll the page above to see the rest of it.</p>
           <ul className="rk-key" aria-label="Colour key">
             <li>
               <span className="rk-swatch" style={{ background: "#1F6FEB" }} />

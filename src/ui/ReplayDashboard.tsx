@@ -322,7 +322,8 @@ export function ReplayDashboard(props: ReplayDashboardProps) {
             "[data-replay-block], .rr-block { background: #E6EAEE !important; outline: 1px dashed #77818B; outline-offset: -1px; }",
             "[data-replay-block]::before, .rr-block::before { content: 'Hidden from the recording'; display: block; padding: 7px 9px; font: 12px/1.3 system-ui, sans-serif; color: #4A535C; }",
           ],
-          mouseTail: { strokeStyle: trailColor || "#14181C", lineWidth: 2 },
+          // A short, quiet trail: enough to follow the pointer, not a line across the page.
+          mouseTail: { strokeStyle: trailColor || "rgba(20, 24, 28, 0.38)", lineWidth: 2, duration: 320 },
         });
         replayerRef.current = replayer;
 
@@ -832,7 +833,19 @@ export function ReplayDashboard(props: ReplayDashboardProps) {
         <section className="rk-deck" aria-label="Replay">
           <div className="rk-deck-bar">
             <div className="rk-truncate" title={activeUrl || session?.path || ""}>
-              {activeUrl || session?.path || "No session selected"}
+              {(() => {
+                const shown = activeUrl || session?.path || "";
+                if (!shown) return "No session selected";
+                // Narrow screens show the path first; the site's address is the same on every row.
+                const m = /^(https?:\/\/[^/]+)(\/.*)?$/.exec(shown);
+                if (!m) return shown;
+                return (
+                  <>
+                    <span className="rk-url-origin">{m[1]}</span>
+                    {m[2] || "/"}
+                  </>
+                );
+              })()}
             </div>
             {session ? (
               <div className="rk-deck-actions">

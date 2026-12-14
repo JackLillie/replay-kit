@@ -43,22 +43,24 @@ try {
     const code = doc.querySelector('[data-track-id="promo-input"]');
     const email = doc.querySelector('[data-track-id="email-input"]');
     const labelOf = (field) => doc.querySelector(`label[for="${field.id}"]`) ?? field;
-    const top = labelOf(code).getBoundingClientRect().top - 14;
-    const bottom = email.getBoundingClientRect().bottom + 16;
+    const top = labelOf(code).getBoundingClientRect().top - 12;
+    // Run to just under the next label, so neither it nor the number beside it is cut through.
+    const bottom = labelOf(email).getBoundingClientRect().bottom - 1;
     // What the two problem elements are called on the page itself.
     const names = keys.map((k) => { try { return doc.querySelector(k)?.textContent.trim() || null; } catch { return null; } });
     // The same numbers the dashboard prints beside the page.
     const row = document.querySelector(".rk-pane-side .rk-table tbody tr");
     const cells = row ? [...row.querySelectorAll("td")].map((td) => td.textContent.trim()) : [];
-    return { clip: { x: fr.left + 1, y: fr.top + top * scale, width: fr.width - 2, height: (bottom - top) * scale }, names, cells };
+    return { clip: { x: fr.left + 3, y: fr.top + top * scale, width: fr.width - 6, height: (bottom - top) * scale }, names, cells };
   }, [rage?.key ?? "", dead?.key ?? ""]);
   console.log("top row beside the heatmap:", JSON.stringify(found.cells));
+  // The first row of the dashboard's "Most clicked" table, e.g. ["1apply-promo", "9 2 rage"].
   const m = /^(\d+)\s*(?:(\d+) rage)?/.exec(found.cells[1] ?? "");
-  const caption = m ? `Heatmap, phone visitors: ${m[1]} clicks on “${found.names[0] ?? "Apply code"}”${m[2] ? `, ${m[2]} rage` : ""}` : "Heatmap of the same form, phone visitors";
+  const rowId = (found.cells[0] ?? "").replace(/^\d+/, "");
   const clip = found.clip;
   const crop = (await shot.screenshot({ clip })).toString("base64");
   await shotCtx.close();
-  const CROP_W = 400, CROP_H = Math.round((CROP_W * clip.height) / clip.width);
+  const CROP_W = 430, CROP_H = Math.round((CROP_W * clip.height) / clip.width);
   const note = (m, name) => `${name ? `on “${name}”, ` : ""}${fmt(m.sec)}`;
 
   // 2. The card.
@@ -66,14 +68,18 @@ try {
 @font-face { font-family: "Archivo"; src: url(data:font/woff2;base64,${font}) format("woff2"); font-weight: 100 900; font-stretch: 62% 125%; }
 * { box-sizing: border-box; margin: 0; }
 body { width: 1280px; height: 640px; background: #E9ECEF; color: #14181C; font-family: "Archivo", sans-serif; overflow: hidden; position: relative; -webkit-font-smoothing: antialiased; }
-.copy { position: absolute; left: 56px; top: 34px; width: 720px; }
+.copy { position: absolute; left: 56px; top: 34px; width: 660px; }
 h1 { font-size: 124px; line-height: 0.95; font-weight: 800; font-stretch: 70%; letter-spacing: -0.012em; }
 .line { margin-top: 14px; font-size: 42px; line-height: 1.1; font-weight: 600; letter-spacing: -0.005em; }
 .sub { margin-top: 12px; font-size: 28px; line-height: 1.22; color: #2A3138; font-weight: 450; }
-.side { position: absolute; right: 56px; top: 38px; width: ${CROP_W + 2}px; }
-.cap { font-size: 21px; line-height: 1.24; font-weight: 520; color: #2A3138; margin-bottom: 10px; }
-.crop { width: ${CROP_W + 2}px; height: ${CROP_H + 2}px; border: 1px solid #B9C0C7; overflow: hidden; background: #fff; }
+.side { position: absolute; right: 56px; top: 38px; width: ${CROP_W + 30}px; background: #fff; border: 1px solid #B9C0C7; padding: 8px 14px 10px; }
+.side .what { height: 34px; display: flex; align-items: center; font-size: 21px; color: #77818B; }
+.crop { width: ${CROP_W}px; height: ${CROP_H}px; overflow: hidden; }
 .crop img { display: block; width: ${CROP_W}px; height: ${CROP_H}px; }
+.top1 { display: flex; align-items: center; gap: 12px; margin-top: 6px; padding-top: 9px; border-top: 2px solid #D9DDE1; font-size: 23px; font-weight: 480; }
+.top1 b { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; background: #14181C; color: #fff; font-size: 17px; font-weight: 640; }
+.top1 .n { margin-left: auto; font-variant-numeric: tabular-nums; }
+.top1 .n i { font-style: normal; color: #C8281E; }
 .tape { position: absolute; left: 56px; right: 56px; bottom: 40px; background: #fff; border: 1px solid #B9C0C7; padding: 12px 28px 16px 24px; }
 .grid { display: grid; grid-template-columns: 200px 1fr; }
 .labels { padding-top: 0; }
@@ -95,12 +101,13 @@ h1 { font-size: 124px; line-height: 0.95; font-weight: 800; font-stretch: 70%; l
 </style></head><body>
 <div class="copy">
   <h1>replay-kit</h1>
-  <p class="line">Session replays and heatmaps in your own Postgres.</p>
+  <p class="line">Session replays and heatmaps<br>in your own Postgres.</p>
   <p class="sub">No third-party script.<br>Your AI editor reads the visits over MCP.</p>
 </div>
 <div class="side">
-  <p class="cap">${caption}</p>
+  <div class="what">Heatmap, phone visitors</div>
   <div class="crop"><img src="data:image/png;base64,${crop}" alt=""></div>
+  ${m ? `<div class="top1"><b>1</b><span>${rowId}</span><span class="n">${m[1]} clicks${m[2] ? `, <i>${m[2]} rage</i>` : ""}</span></div>` : ""}
 </div>
 <div class="tape"><div class="grid">
   <div class="labels"><div class="what">One recorded visit</div>${LANES.map(([, l]) => `<div class="label">${l}</div>`).join("")}</div>

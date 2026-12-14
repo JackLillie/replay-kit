@@ -161,7 +161,7 @@ export const REPLAY_KIT_UI_CSS = `
 .rk-srow-when { display: inline-flex; align-items: center; gap: 6px; color: var(--rk-ink-2); white-space: nowrap; }
 .rk-srow-when svg { flex-shrink: 0; }
 .rk-srow-two { min-width: 0; display: flex; flex-direction: column; }
-.rk-srow-sub { font-size: 12px; color: var(--rk-ink-3); }
+.rk-srow-sub { font-size: 12px; color: var(--rk-ink-3); white-space: nowrap; }
 .rk-srow-sub.rk-rage { color: var(--rk-rage); }
 .rk-srow-country { padding-left: 20px; }
 .rk-stage-cell { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
@@ -213,7 +213,7 @@ export const REPLAY_KIT_UI_CSS = `
 .rk-tick { position: absolute; top: 3px; width: 2px; height: 12px; margin-left: -1px; background: var(--rk-ink); pointer-events: none; }
 .rk-tick-rage { width: 3px; background: var(--rk-rage); }
 .rk-tick-dead { width: 3px; background: var(--rk-dead); }
-.rk-tick-page { top: 7px; height: 4px; width: 4px; margin-left: -2px; background: var(--rk-ink-3); }
+.rk-tick-page { top: 6px; height: 6px; width: 6px; margin-left: -3px; background: var(--rk-ink-2); }
 .rk-tick-step { top: 5px; width: 8px; height: 8px; margin-left: -4px; transform: rotate(45deg); background: var(--rk-ink); }
 .rk-playhead { position: absolute; top: 13px; bottom: 0; width: 1px; background: var(--rk-accent); pointer-events: none; }
 .rk-playhead::before {
@@ -257,6 +257,7 @@ export const REPLAY_KIT_UI_CSS = `
 }
 .rk-side-note { margin: 0; padding: 8px 14px 0; color: var(--rk-ink-2); font-size: 12px; }
 .rk-side-more { margin: 8px 14px 0; }
+.rk-heat-hint { display: none; margin: 0; padding: 8px 14px 0; font-size: 12px; color: var(--rk-ink-3); }
 .rk-filters-summary { display: none; color: var(--rk-ink-2); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 .rk-heat-stage { overflow: auto; background: var(--rk-desk); padding: 16px; min-width: 0; min-height: 0; }
@@ -293,7 +294,9 @@ export const REPLAY_KIT_UI_CSS = `
   .rk-toolbar-stats { order: 4; width: 100%; margin-left: 0; }
   .rk-toolbar-stats .rk-select-quiet { margin-left: -10px; }
   .rk-tape-grid { grid-template-columns: 96px minmax(0, 1fr); }
-  .rk-srow-head, .rk-srow { grid-template-columns: 74px minmax(0, 1fr) 38px 48px 78px; column-gap: 10px; }
+  .rk-srow-head, .rk-srow { grid-template-columns: 76px minmax(0, 1fr) 34px 44px 72px; column-gap: 8px; }
+  .rk-url-origin { display: none; }
+  .rk-heat-hint { display: block; }
 }
 
 /* rrweb replayer presentation */
