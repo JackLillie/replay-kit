@@ -174,17 +174,27 @@ export function extractUtmTags(search: string): ReplayUtmTags {
   }
 }
 
+function permitted(check?: () => boolean): boolean {
+  try {
+    return !check || Boolean(check());
+  } catch {
+    return false;
+  }
+}
+
 async function fetchWithRetry(
   base: string,
   url: string,
   init: RequestInit,
-  allowRetry: boolean
+  allowRetry: boolean,
+  consentCheck?: () => boolean
 ): Promise<boolean> {
   if (typeof fetch !== "function") return false;
   if (isTransportCircuitOpen(base)) return false;
 
   const maxAttempts = allowRetry ? MAX_TRANSIENT_RETRIES + 1 : 1;
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    if (!permitted(consentCheck)) return false;
     try {
       const res = await fetch(url, init);
       if (res.ok || res.status === 204) {
@@ -221,10 +231,11 @@ async function fetchWithRetry(
 export function sendHeatmapBatch(
   apiBasePath: string,
   payload: HeatmapBatchInput,
-  preferBeacon = false
+  preferBeacon = false,
+  consentCheck?: () => boolean
 ): void {
   const base = apiBasePath.replace(/\/+$/, "");
-  if (isTransportCircuitOpen(base)) return;
+  if (!permitted(consentCheck) || isTransportCircuitOpen(base)) return;
 
   const url = `${base}/heatmap`;
   let json: string;
@@ -269,7 +280,8 @@ export function sendHeatmapBatch(
       keepalive: fitsBeacon,
       credentials: "omit",
     },
-    !preferBeacon
+    !preferBeacon,
+    consentCheck
   ).catch(() => {});
 }
 
@@ -277,10 +289,11 @@ export async function sendReplayChunk(
   apiBasePath: string,
   meta: ChunkMetaInput,
   compressed: Uint8Array,
-  preferBeacon = false
+  preferBeacon = false,
+  consentCheck?: () => boolean
 ): Promise<boolean> {
   const base = apiBasePath.replace(/\/+$/, "");
-  if (isTransportCircuitOpen(base)) return false;
+  if (!permitted(consentCheck) || isTransportCircuitOpen(base)) return false;
 
   let encodedMeta: string;
   try {
@@ -317,6 +330,7 @@ export async function sendReplayChunk(
       keepalive: fitsBeacon,
       credentials: "omit",
     },
-    !preferBeacon
+    !preferBeacon,
+    consentCheck
   );
 }

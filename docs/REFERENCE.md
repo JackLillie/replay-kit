@@ -10,14 +10,14 @@ Detailed configuration reference for all six subpaths of `replay-kit`.
 | `replay-kit/server` | Node.js | Parameterized PostgreSQL DDL generator (`generatePostgresMigrationSql`), `createReplayService`, Postgres `BYTEA` or dedicated private R2 chunk storage, retention sweeper, timing-safe API key verification, Next.js App Router and Express adapters |
 | `replay-kit/mcp` | Node.js | Stateless Streamable HTTP MCP handlers (`createNextMcpHandler`, `createExpressMcpHandler`, `handleMcpJsonRpcMessage`) with four read-only tools |
 | `replay-kit/web` | Browser (React) | `<FunnelReplayHost />`, `markReplayMilestone`, `startReplayRecorder`, element selector and PII masking utilities, transport with beacon trimming and circuit breaker |
-| `replay-kit/native` | React Native (iOS and Android) | `createNativeReplayClient` for pure TypeScript screen tracking, normalized tap heatmaps, rage-tap/dead-tap detection, funnel milestones, and offline retry queue |
+| `replay-kit/native` | React Native and compatible JS runtimes | `createNativeReplayClient` for pure TypeScript screen tracking, normalized tap heatmaps, rage-tap/dead-tap detection, funnel milestones, and offline retry queue |
 | `replay-kit/ui` | Browser (React) | Self-styled `<InternalAdminShell />`, `<ReplayDashboard />` (session list, player, event timeline), and live-iframe `<HeatmapDashboard />` |
 
 ## PostgreSQL Schema and Migrations
 
 `generatePostgresMigrationSql(options)` returns an idempotent SQL migration that creates three tables and their indexes:
 
-- `<prefix>session_replay`: anonymous session metadata, viewport, funnel stage, aggregate click/rage/dead/scroll counters, storage backend, and expiry timestamp. Never stores user IDs, emails, or IP addresses.
+- `<prefix>session_replay`: session metadata, viewport, funnel stage, aggregate click/rage/dead/scroll counters, storage backend, and expiry timestamp. Keep identifiers out of custom event fields and URLs.
 - `<prefix>session_replay_chunk`: gzipped `BYTEA` rrweb event chunks when using Postgres storage (`ON DELETE CASCADE` from `<prefix>session_replay`).
 - `<prefix>heatmap_event`: element-anchored clicks/taps, rage/dead clicks, scroll depth, section dwell, navigation events, and funnel milestones.
 
@@ -62,7 +62,7 @@ export const replayService = createReplayService({
   tablePrefix: "myapp_",
   siteOrigin: "https://example.com",
   allowedOrigins: ["https://example.com", "http://localhost:3000"],
-  trackedPaths: ["/", "/pricing", "/signup"],
+  trackedPaths: ["/", "/pricing", "screen:Home", "screen:Paywall"],
   funnelStages: ["entry", "engage", "signup", "paywall", "checkout", "paid"],
   retentionDays: 30,
   allowNativeClients: true,
@@ -143,7 +143,9 @@ export function AppReplayHost() {
       search={search}
       resolveTrackedPath={resolvePath}
       sampleRate={0.5}
-      consentCheck={() => (window as any).analyticsAllowed === true}
+      capturePaths={["/", "/pricing"]}
+      locales={["en", "es", "fr"]}
+      consentCheck={() => localStorage.getItem("replay-enabled") === "yes"}
       consentChangeEvent="site:consent-saved"
       maskAllInputs={true}
       blockSelector="[data-replay-block], .rr-block"
@@ -155,6 +157,12 @@ export function AppReplayHost() {
 markReplayMilestone("checkout_start", "checkout");
 ```
 
+### Restricting routes
+
+`resolveTrackedPath` decides where a visit may start. It does not restrict later navigation. Set `capturePaths` to an exact list of public pages to restrict both tiers throughout a visit. The check strips configured locale prefixes and rejects query strings, fragments and unlisted paths. An empty list disables capture. Pass the current pathname and search on every client-side navigation. For a transition that can show private content before its URL changes, set `enabled={false}` before rendering that content and mark private subtrees with `data-replay-block`.
+
+Keep the same preference across all capture components. Notify the host via `consentChangeEvent` whenever the user changes it. A disabled sample rate affects DOM playback only. For counts without a visit timeline, disable both tiers and tally server operations separately.
+
 ### HTML Data Attributes
 
 - `data-track-id="plan-pro"`: stable selector key for heatmap click clustering and MCP reports.
@@ -163,13 +171,24 @@ markReplayMilestone("checkout_start", "checkout");
 - `data-replay-block` or `.rr-block`: excludes the element subtree from rrweb DOM snapshots and ignores clicks inside it.
 - `data-replay-mask` or `.rr-mask`: masks text content in rrweb snapshots.
 
+## Native clients
+
+Choose the [Swift package](../apple/README.md) for iOS or macOS, the [Kotlin library](../android/README.md) for Android, or the TypeScript client below for React Native. The TypeScript option also accepts `windows` in a compatible JS runtime. There is no separate Windows binary.
+
+1. Set `allowNativeClients: true` on the server and add each possible entry screen, such as `screen:Home`, to `trackedPaths`. Keep `allowUnlistedPaths: false`. The optional `mobileClientKey` is a public application label. Never embed an admin or MCP key.
+2. Send heatmap JSON to `/api/replays/heatmap`. Set `x-replay-platform` to the same value as the body’s `platform`. The supported values are `ios`, `android`, `macos` and `windows`. When configured, `x-replay-client-key` must match too. Native clients can omit Origin. Browser origins must match the server allow-list. Only web clients can send DOM chunks.
+3. Use a fixed vocabulary for screens, actions and milestones. Keep account data, typed text, file names, URLs and identifiers out of every field. In the dashboard, select a platform and turn off the recordings-only filter. A native visit shows an event timeline. Heatmaps group visits by entry screen.
+4. Verify a synthetic request returns 202 and inspect its stored markers. A 204 can indicate discarded input. Schedule retention and restrict access to internal routes, including MCP.
+
+Build the server from this revision for desktop support and stricter platform validation. Run `npm ci && npm run build && npm pack` and install the resulting archive in the consuming app. The npm 0.2.0 server supports iOS and Android.
+
 ## React Native (`replay-kit/native`)
 
 Pure TypeScript client with zero native-module linking (works in Expo managed workflow and bare React Native):
 
 ```ts
 import { AppState, Dimensions, Platform } from "react-native";
-import AsyncStorage from "@react-native-async-storage/async-storage";
+import { playbackAllowed } from "./preferences";
 import { createNativeReplayClient } from "replay-kit/native";
 
 export const mobileReplay = createNativeReplayClient({
@@ -178,7 +197,7 @@ export const mobileReplay = createNativeReplayClient({
   buildId: "1.2.0",
   clientKey: process.env.EXPO_PUBLIC_REPLAY_CLIENT_KEY,
   funnelStages: ["entry", "onboarding", "signup", "paywall", "checkout", "paid"],
-  storage: AsyncStorage,
+  consentCheck: playbackAllowed,
 });
 
 const { width, height } = Dimensions.get("window");
@@ -190,7 +209,7 @@ mobileReplay.trackTap({
   screenWidth: width,
   screenHeight: height,
   targetKey: "subscribe_cta",
-  ctaLabel: "Start Trial",
+  ctaLabel: "start-trial",
 });
 mobileReplay.trackMilestone("checkout_start", "checkout");
 
@@ -198,6 +217,8 @@ AppState.addEventListener("change", (state) => {
   mobileReplay.handleAppStateChange(state);
 });
 ```
+
+Call `await mobileReplay.revokeConsent()` on withdrawal. It stops the timer, cancels in-flight delivery where supported and clears pending events and any optional persisted retry queue. Wait for cleanup and create a new client on a later grant. Already delivered data stays subject to your retention policy. Pass an AsyncStorage-compatible `storage` only if offline persistence is appropriate. Without it, retries stay in memory.
 
 ## Internal Dashboards (`replay-kit/ui`)
 

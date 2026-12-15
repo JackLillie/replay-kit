@@ -30,11 +30,13 @@ import {
   hasDegenerateReplayViewport,
   hasSpatialPointerCoords,
   isAutomatedSessionBrowser,
+  isCapturePathAllowed,
   isDocumentVisibleForReplay,
   isInteractiveTarget,
   isPrivacyOptedOut,
   isTransportCircuitOpen,
   markReplayMilestone,
+  maskReplayInputValue,
   readFunnelSession,
   resetTransportCircuitBreaker,
   sendHeatmapBatch,
@@ -62,6 +64,7 @@ test("web and ui entry bundles carry 'use client' directive and leak zero server
 
 test("web exports and milestone pub/sub work cleanly", () => {
   assert.equal(typeof FunnelReplayHost, "function");
+  assert.equal(maskReplayInputValue("Arbitrary Name", null, true), "************");
   const utm = extractUtmTags("?utm_source=x&utm_campaign=alice@example.com&foo=bar");
   assert.equal(utm.utmSource, "x");
   assert.equal(utm.utmCampaign, "[email]");
@@ -246,6 +249,20 @@ test("web transport respects beacon size ceiling, retries transient failures, an
     assert.equal(ok, true);
     assert.equal(attempts, 2);
 
+    // A withdrawal during backoff cancels retries, even if the first call was allowed.
+    let allowed = true, requests = 0;
+    globalThis.fetch = async () => {
+      requests++;
+      allowed = false;
+      return new Response(null, { status: 503 });
+    };
+    assert.equal(await sendReplayChunk(base, meta, new Uint8Array([1]), false, () => allowed), false);
+    assert.equal(requests, 1);
+    assert.equal(await sendReplayChunk(base, meta, new Uint8Array([1]), true, () => allowed), false);
+    sendHeatmapBatch(base, { ...meta, events: [] }, true, () => { throw Error("unavailable"); });
+    assert.equal(beaconBlobs.length, 1);
+    resetTransportCircuitBreaker(base);
+
     // Repeated 500s trip circuit breaker and short-circuit subsequent requests
     let failCalls = 0;
     globalThis.fetch = async () => {
@@ -342,4 +359,18 @@ test("ui components SSR-render cleanly and helpers handle invalid dates/NaN", ()
   assert.ok(darkHtml.includes('data-rk-theme="dark"'));
   // A light accent gets dark text on top of it.
   assert.ok(darkHtml.includes("--rk-on-accent:#14181C"));
+});
+
+test("strict web capture allows only exact public pages, including locale prefixes", () => {
+  const paths = ["/", "/pricing"];
+  const matches = (pathname, search = "", hash = "") =>
+    isCapturePathAllowed({ pathname, search, hash }, paths, ["fr"]);
+  assert.ok(matches("/"));
+  assert.ok(matches("/fr/pricing/"));
+  assert.ok(!matches("/pricing/account"));
+  assert.ok(!matches("/fr/profile"));
+  assert.ok(!matches("/fr/pricing", "?source=private"));
+  assert.ok(!matches("/pricing#private"));
+  assert.ok(!matches("/", "", "#token"));
+  assert.ok(!isCapturePathAllowed({ pathname: "/", search: "", hash: "" }, []));
 });

@@ -2,6 +2,14 @@
 
 All notable changes to `replay-kit` are documented in this file.
 
+## Unreleased
+
+- Added opt-in Swift and Kotlin clients for screen, tap, scroll and milestone events, with in-memory retries and tests against the JavaScript server.
+- Added macOS and Windows platform filters, validated matching native request headers and payloads, and restricted DOM uploads to web clients.
+- Added `capturePaths` for exact public pages, removed `source` and `ref` from default query parameters and checked permission again before web retries.
+- Fully masked text in marked subtrees and excluded their click targets and section labels from heatmaps.
+- Added `revokeConsent()` to the TypeScript native client. It cancels outstanding delivery and discards buffered and persisted data.
+
 ## [0.2.0] - 2026-12-14
 
 ### Security

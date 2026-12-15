@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   DEFAULT_ALLOWED_QUERY_PARAMS,
   DEFAULT_EXCLUDED_PREFIXES,
@@ -60,6 +60,8 @@ export interface FunnelReplayHostProps {
   search?: string;
   /** Supported locale path prefixes to strip before resolving canonical paths. */
   locales?: readonly string[];
+  /** Exact locale-stripped public routes for both tiers. Reject queries, fragments and unlisted routes. */
+  capturePaths?: readonly string[];
   /** Path prefixes where capture stops immediately (default includes /internal, /admin, /api). */
   excludedPrefixes?: readonly string[];
   /** Resolve a pathname to its canonical tracked heatmap path, or null if not an entry path. */
@@ -93,6 +95,18 @@ export interface FunnelReplayHostProps {
 }
 
 const SCROLL_SAMPLE_INTERVAL_MS = 200;
+const useBrowserLayoutEffect = typeof window === "undefined" ? useEffect : useLayoutEffect;
+
+/** Entry-path resolution can group routes. Privacy decisions require exact paths instead. */
+export function isCapturePathAllowed(
+  location: Pick<Location, "pathname" | "search" | "hash">,
+  paths: readonly string[],
+  locales: readonly string[] = []
+): boolean {
+  const { pathname, search, hash } = location;
+  if (search || hash || !pathname.startsWith("/") || /[?#]/.test(pathname)) return false;
+  return paths.includes(stripLocalePrefix(pathname, locales).basePath);
+}
 
 function computeScrollPct(cachedDocHeight?: number, cachedInnerH?: number): number {
   if (typeof window === "undefined" || typeof document === "undefined") return 0;
@@ -130,6 +144,7 @@ export function FunnelReplayHost(props: FunnelReplayHostProps) {
     buildId = "web",
     storageKey = DEFAULT_STORAGE_KEY,
     locales = [],
+    capturePaths,
     excludedPrefixes = DEFAULT_EXCLUDED_PREFIXES,
     resolveTrackedPath,
     inferStage,
@@ -147,6 +162,7 @@ export function FunnelReplayHost(props: FunnelReplayHostProps) {
     sanitizePath,
   } = props;
 
+  const privateSelector = [blockSelector, maskTextSelector].filter(Boolean).join(", ");
   const [consentTick, setConsentTick] = useState(0);
   const [visTick, setVisTick] = useState(0);
   const [locPath, setLocPath] = useState<string>(() =>
@@ -165,10 +181,42 @@ export function FunnelReplayHost(props: FunnelReplayHostProps) {
   const recorderRef = useRef<ReplayRecorderHandle | null>(null);
   const recorderLoadingRef = useRef(false);
   const recorderGenRef = useRef(0);
+  const permissionGenRef = useRef(0);
   const stateRef = useRef<FunnelSessionState | null>(null);
   const pendingEventsRef = useRef<HeatmapEventItemInput[]>([]);
   const emittedCountRef = useRef(0);
   const emittedSessionIdRef = useRef<string | null>(null);
+
+  // Interrupt DOM observation in the route commit, before mutation observers run.
+  // The live location is also checked inside emit and before transport retries.
+  const strictRouteAllowed = capturePaths === undefined ||
+    isCapturePathAllowed({ pathname, search: searchStr, hash: "" }, capturePaths, locales);
+  const policyKey = JSON.stringify([capturePaths, locales, excludedPrefixes, privateSelector]);
+  useBrowserLayoutEffect(() => {
+    if (typeof window === "undefined" || !capturePaths) return;
+    const interrupt = () => {
+      if (enabled && strictRouteAllowed && isCapturePathAllowed(window.location, capturePaths, locales) &&
+          !isExcludedPath(window.location.pathname, excludedPrefixes, locales)) return;
+      permissionGenRef.current += 1;
+      recorderGenRef.current += 1;
+      recorderRef.current?.stop(false);
+      recorderRef.current = null;
+      pendingEventsRef.current = [];
+      stateRef.current = null;
+      clearFunnelSession(storageKey);
+    };
+    const onLocation = () => {
+      interrupt();
+      setVisTick((tick) => tick + 1);
+    };
+    interrupt();
+    window.addEventListener("hashchange", onLocation);
+    window.addEventListener("popstate", onLocation);
+    return () => {
+      window.removeEventListener("hashchange", onLocation);
+      window.removeEventListener("popstate", onLocation);
+    };
+  }, [enabled, pathname, searchStr, strictRouteAllowed, policyKey, storageKey]);
 
   // Stop any running rrweb recorder cleanly when the host unmounts.
   useEffect(() => {
@@ -202,33 +250,23 @@ export function FunnelReplayHost(props: FunnelReplayHostProps) {
   }, [consentChangeEvent]);
 
   useEffect(() => {
-    if (!enabled || typeof window === "undefined") {
-      recorderGenRef.current += 1;
-      recorderRef.current?.stop(false);
-      recorderRef.current = null;
-      return;
-    }
+    if (typeof window === "undefined") return;
 
     const safeCheckConsent = (): boolean => {
-      if (!consentCheck) return true;
       try {
-        return Boolean(consentCheck());
+        if (capturePaths && (!strictRouteAllowed ||
+            !isCapturePathAllowed(window.location, capturePaths, locales) ||
+            isExcludedPath(window.location.pathname, excludedPrefixes, locales))) return false;
+        return !consentCheck || Boolean(consentCheck());
       } catch {
         return false;
       }
     };
 
-    try {
-      const params = new URLSearchParams(window.location.search);
-      if (params.has(HEATMAP_PREVIEW_PARAM)) return;
-    } catch {
-      // Ignore malformed location search
-    }
-    if (isPrivacyOptedOut() || isAutomatedSessionBrowser()) return;
-
     // Enforce consent predicate; if withdrawn, immediately stop recorder & drop pending data
-    if (!safeCheckConsent()) {
+    if (!enabled || !safeCheckConsent() || isPrivacyOptedOut()) {
       recorderGenRef.current += 1;
+      permissionGenRef.current += 1;
       recorderRef.current?.stop(false);
       recorderRef.current = null;
       pendingEventsRef.current = [];
@@ -238,6 +276,14 @@ export function FunnelReplayHost(props: FunnelReplayHostProps) {
       clearFunnelSession(storageKey);
       return;
     }
+
+    try {
+      const params = new URLSearchParams(window.location.search);
+      if (params.has(HEATMAP_PREVIEW_PARAM)) return;
+    } catch {
+      // Ignore malformed location search
+    }
+    if (isAutomatedSessionBrowser()) return;
 
     const { locale, basePath } = stripLocalePrefix(pathname, locales);
 
@@ -273,7 +319,7 @@ export function FunnelReplayHost(props: FunnelReplayHostProps) {
       try {
         return sanitizePath(cleaned);
       } catch {
-        return cleaned;
+        return "/";
       }
     };
 
@@ -362,6 +408,7 @@ export function FunnelReplayHost(props: FunnelReplayHostProps) {
     refreshLayoutMetrics();
 
     const pushEvent = (item: HeatmapEventItemInput) => {
+      if (!deliveryAllowed()) return;
       if (
         emittedCountRef.current >= SESSION_REPLAY_LIMITS.maxHeatmapEventsPerVisit
       ) {
@@ -383,10 +430,12 @@ export function FunnelReplayHost(props: FunnelReplayHostProps) {
       }
     };
 
+    const deliveryGeneration = permissionGenRef.current;
+    const deliveryAllowed = () =>
+      deliveryGeneration === permissionGenRef.current && safeCheckConsent() && !isPrivacyOptedOut();
     const flushHeatmap = (preferBeacon: boolean) => {
       const s = stateRef.current;
-      if (!s) return;
-      if (!safeCheckConsent()) return;
+      if (!s || !deliveryAllowed()) return;
       const events = pendingEventsRef.current;
       if (events.length === 0 && !metricsDirty) return;
       pendingEventsRef.current = [];
@@ -423,7 +472,8 @@ export function FunnelReplayHost(props: FunnelReplayHostProps) {
           lastPath: s.lastPath,
           events,
         },
-        preferBeacon
+        preferBeacon,
+        deliveryAllowed
       );
     };
 
@@ -442,6 +492,7 @@ export function FunnelReplayHost(props: FunnelReplayHostProps) {
     }
 
     const unsubMilestones = subscribeReplayMilestones((name, stage) => {
+      if (!deliveryAllowed()) return;
       const s = stateRef.current;
       if (!s) return;
       s.furthestStage = maxFunnelStage(s.furthestStage, stage, funnelStages);
@@ -464,7 +515,7 @@ export function FunnelReplayHost(props: FunnelReplayHostProps) {
     let forwardedLabelClick: { control: Element; ts: number } | null = null;
 
     const onClick = (event: MouseEvent) => {
-      if (!event.isTrusted) return;
+      if (!event.isTrusted || !deliveryAllowed()) return;
       const s = stateRef.current;
       if (!s) return;
       const target =
@@ -473,7 +524,7 @@ export function FunnelReplayHost(props: FunnelReplayHostProps) {
           : null;
 
       // Never inspect DOM selectors or text inside blocked privacy zones
-      if (isInsideBlockedElement(target, blockSelector)) {
+      if (isInsideBlockedElement(target, privateSelector)) {
         return;
       }
 
@@ -605,7 +656,7 @@ export function FunnelReplayHost(props: FunnelReplayHostProps) {
           (entries) => {
             const now = Date.now();
             for (const entry of entries) {
-              if (isInsideBlockedElement(entry.target, blockSelector)) continue;
+              if (isInsideBlockedElement(entry.target, privateSelector)) continue;
               const key = entry.target.getAttribute("data-section")?.trim();
               if (!key) continue;
               if (entry.isIntersecting) {
@@ -629,7 +680,7 @@ export function FunnelReplayHost(props: FunnelReplayHostProps) {
           { threshold: 0.35 }
         );
         document.querySelectorAll("[data-section]").forEach((el) => {
-          if (!isInsideBlockedElement(el, blockSelector)) {
+          if (!isInsideBlockedElement(el, privateSelector)) {
             io?.observe(el);
           }
         });
@@ -703,6 +754,7 @@ export function FunnelReplayHost(props: FunnelReplayHostProps) {
         recorderLoadingRef.current = true;
         void startReplayRecorder({
           apiBasePath,
+          consentCheck: deliveryAllowed,
           sessionId: s.sessionId,
           path: s.entryPath,
           locale: s.locale,
@@ -793,7 +845,7 @@ export function FunnelReplayHost(props: FunnelReplayHostProps) {
       flushHeatmap(false);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [enabled, pathname, searchStr, consentTick, visTick]);
+  }, [enabled, pathname, searchStr, consentTick, visTick, policyKey, storageKey]);
 
   return null;
 }

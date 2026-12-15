@@ -1,6 +1,5 @@
 import {
   SESSION_REPLAY_LIMITS,
-  redactPiiText,
   type ReplayUtmTags,
   type ViewportBucket,
 } from "../core";
@@ -24,6 +23,7 @@ export interface VisitMetricsSnapshot {
 
 export interface StartReplayRecorderOptions {
   apiBasePath: string;
+  consentCheck?: () => boolean;
   sessionId: string;
   path: string;
   locale: string;
@@ -94,6 +94,14 @@ export async function startReplayRecorder(
     import("fflate"),
   ]);
 
+  const permitted = () => {
+    try {
+      return !options.consentCheck || Boolean(options.consentCheck());
+    } catch {
+      return false;
+    }
+  };
+  if (!permitted()) return { stop() {}, flushNow() {}, takeFullSnapshot() {} };
   let stopped = false;
   let seq = Math.max(0, options.initialSeq ?? 0);
   let sentBytes = Math.max(0, options.initialSentBytes ?? 0);
@@ -195,7 +203,7 @@ export async function startReplayRecorder(
 
     const meta = buildMeta(chunkSeq);
     inFlightCount += 1;
-    void sendReplayChunk(options.apiBasePath, meta, compressed, isFinal)
+    void sendReplayChunk(options.apiBasePath, meta, compressed, isFinal, options.consentCheck)
       .catch(() => false)
       .finally(() => {
         inFlightCount = Math.max(0, inFlightCount - 1);
@@ -241,7 +249,7 @@ export async function startReplayRecorder(
 
   const stopRecord = record({
     emit(event: unknown) {
-      if (stopped) return;
+      if (stopped || !permitted()) return;
       let out = event;
       if (options.sanitizeEventUrl && out && typeof out === "object") {
         const rec = out as { type?: number; data?: Record<string, unknown> };
@@ -255,7 +263,7 @@ export async function startReplayRecorder(
               },
             };
           } catch {
-            // Keep original event if sanitizer throws
+            return; // Never fall back to the raw URL.
           }
         }
       }
@@ -279,7 +287,8 @@ export async function startReplayRecorder(
     },
     maskInputFn: (text: string, element: HTMLElement | null) =>
       maskReplayInputValue(text, element, maskAllInputs),
-    maskTextFn: (text: string) => redactPiiText(text),
+    // Mask arbitrary text, including names that pattern-based PII filters cannot detect.
+    maskTextFn: (text: string) => maskReplayInputValue(text, null, true),
     blockClass: options.blockClass ?? "rr-block",
     blockSelector: options.blockSelector ?? "[data-replay-block], .rr-block",
     maskTextSelector:

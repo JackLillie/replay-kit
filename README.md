@@ -10,11 +10,24 @@ One recorded visit to the demo shop, played back: a click on a tag that does not
 
 What you install:
 
-- `replay-kit/web` records clicks, rage clicks, dead clicks, scroll depth and funnel steps on every visit, plus a DOM replay for the share of visits you choose. The replay code loads only for those visits.
-- `replay-kit/server` keeps it all in three tables in your own Postgres. Replay chunks can go to a private R2 or S3 bucket instead, and everything is purged after 30 days.
+- `replay-kit/web` records clicks, rage clicks, dead clicks, scroll depth and funnel steps on eligible visits, plus a DOM replay for the share of visits you choose. The replay code loads only for those visits.
+- `replay-kit/server` keeps it all in three tables in your own Postgres. Replay chunks can go to a private R2 or S3 bucket instead, and a [scheduled purge](./docs/REFERENCE.md#retention-sweeper) removes expired visits after 30 days by default.
 - `replay-kit/ui` gives you two dashboards to mount in your internal admin: one replays a visit beside a timeline of everything the visitor did, the other draws those events over the live page.
 - `replay-kit/mcp` is a read-only MCP endpoint with four tools (`funnel_overview`, `heatmap_summary`, `list_replays`, `inspect_replay`), so Claude Code, Cursor or Codex can ask what happened.
 - `replay-kit/native` does the same for React Native screens and taps, with an offline queue and no native code.
+
+## Choose a client
+
+| App | Start here | What you can inspect |
+| --- | --- | --- |
+| Next.js or React | [Web capture](./docs/REFERENCE.md#web-capture-replay-kitweb) | Clicks, scrolling and sampled DOM playback |
+| React Native or Expo | [TypeScript](./docs/REFERENCE.md#react-native-replay-kitnative) | Screens, taps, scroll depth and milestones |
+| iOS and macOS | [Swift package](./apple/README.md) | Events reported from SwiftUI, UIKit or AppKit |
+| Android | [Kotlin library](./android/README.md) | Events reported from Views or Compose |
+
+Native clients send only interactions you instrument. They never record screen video, inspect views or read text fields. Use fixed screen and control names. Enable native ingestion on the [server](./docs/REFERENCE.md#native-clients) and include each entry screen in its tracked paths.
+
+The Swift and Kotlin clients are available from this repository. The desktop platform filters, strict web path list and TypeScript revocation method require a build from the current source. The published npm package at 0.2.0 supports iOS and Android ingestion.
 
 ## Five-minute quickstart (Next.js App Router)
 
@@ -50,7 +63,7 @@ export const replayService = createReplayService({
   tablePrefix: "myapp_",
   siteOrigin: process.env.NEXT_PUBLIC_SITE_URL || "https://example.com",
   allowedOrigins: ["https://example.com", "http://localhost:3000"],
-  trackedPaths: ["/", "/pricing", "/signup"],
+  trackedPaths: ["/", "/pricing"],
   funnelStages: ["entry", "engage", "signup", "paywall", "checkout", "paid"],
 });
 
@@ -99,7 +112,7 @@ export const GET = replayMcp.GET;
 
 ### 4. Add the client capture host
 
-Mount `<FunnelReplayHost />` inside your root layout:
+Mount `<FunnelReplayHost />` inside a Suspense boundary in your root layout. The example assumes a separate replay preference. Save `"yes"` only after opt-in, remove the key on withdrawal and dispatch `site:replay-changed` after either action. The predicate stays false when the preference is missing or storage is unavailable.
 
 ```tsx
 // components/AppReplayHost.tsx
@@ -109,7 +122,7 @@ import { createPathResolver } from "replay-kit/core";
 import { FunnelReplayHost } from "replay-kit/web";
 
 const resolvePath = createPathResolver({
-  trackedPaths: ["/", "/pricing", "/signup"],
+  trackedPaths: ["/", "/pricing"],
 });
 
 export function AppReplayHost() {
@@ -120,6 +133,9 @@ export function AppReplayHost() {
       pathname={pathname}
       search={search}
       resolveTrackedPath={resolvePath}
+      enabled={["/", "/pricing"].includes(pathname) && !search}
+      consentCheck={() => localStorage.getItem("replay-enabled") === "yes"}
+      consentChangeEvent="site:replay-changed"
       maskAllInputs={true}
       blockSelector="[data-replay-block], .rr-block"
     />
@@ -136,7 +152,7 @@ import { InternalAdminShell, ReplayDashboard } from "replay-kit/ui";
 
 export default function ReplaysPage() {
   return (
-    <InternalAdminShell trackedPaths={["/", "/pricing", "/signup"]}>
+    <InternalAdminShell trackedPaths={["/", "/pricing"]}>
       <ReplayDashboard />
     </InternalAdminShell>
   );
@@ -201,7 +217,8 @@ This is the real response of `inspect_replay` for that session, from `createNext
 
 ## Privacy model
 
-- **Anonymous session IDs only**: sessions use an ephemeral random ID in `sessionStorage` capped at 20 minutes. The schema has no `user_id`, email, or IP address columns.
+- **Session identity.** A random ID links events within a visit. Removing names cannot guarantee anonymity. URLs, page text and interaction sequences can still identify people. Keep playback off until permission is established and exclude sensitive screens.
+- **Aggregate counts.** To measure request totals without individual timelines, leave the capture host unmounted and count approved operations on the server. Setting `sampleRate={0}` still collects individual heatmap events.
 - **Masking and blocking by default**: `maskAllInputs` defaults to `true` (all inputs mask to asterisks before compression), sensitive fields (`password`, `email`, `tel`, card/token names) are always masked, and subtrees matching `[data-replay-block]` or `.rr-block` are excluded from rrweb snapshots (the player shades `.rr-block` areas so they read as hidden, not broken) and click selector inspection.
 - **Linear-time PII redaction**: `redactPiiText` scrubs emails (including URL-encoded `%40`), bearer/basic headers, JWTs, common secret key prefixes, SSNs, Luhn-valid card numbers, and phone numbers from URLs, UTM tags, CTA labels, and selectors.
 - **Opt-out and bot filtering**: respects browser Global Privacy Control (`navigator.globalPrivacyControl`), supports a `consentCheck` predicate that stops recording and clears pending buffers immediately on withdrawal, and drops bots, prefetches, headless automation browsers, and synthetic `(0, 0)` click bursts.
