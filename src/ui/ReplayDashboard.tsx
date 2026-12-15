@@ -676,6 +676,8 @@ export function ReplayDashboard(props: ReplayDashboardProps) {
             <option value="web">Web</option>
             <option value="ios">iOS</option>
             <option value="android">Android</option>
+            <option value="macos">macOS</option>
+            <option value="windows">Windows</option>
           </select>
 
           <select
@@ -766,7 +768,7 @@ export function ReplayDashboard(props: ReplayDashboardProps) {
                 const seen = watched.has(s.sessionId);
                 const stageIndex = funnelStages.indexOf(s.furthestStage);
                 const sub = [
-                  s.hasReplay ? "" : "no recording",
+                  s.hasReplay ? "" : s.platform === "web" ? "no recording" : "event timeline",
                   s.platform !== "web" ? s.platform : "",
                 ]
                   .filter(Boolean)
@@ -877,6 +879,11 @@ export function ReplayDashboard(props: ReplayDashboardProps) {
               <div className="rk-empty">
                 <strong>Pick a session.</strong>
                 Choose a row on the left to watch what that visitor did.
+              </div>
+            ) : session && session.platform !== "web" ? (
+              <div className="rk-empty">
+                <strong>Native event timeline</strong>
+                Follow the screens, taps and steps in the event log. Native clients do not record video.
               </div>
             ) : !hasRecording ? (
               <div className="rk-empty">

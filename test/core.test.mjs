@@ -79,7 +79,7 @@ test("redactPiiText and sanitizeReplayUrl scrub sensitive patterns", () => {
 
   assert.equal(
     sanitizeReplayUrl(
-      "https://app.example.com/signup?utm_source=ads&token=secret&email=a@b.com&tab=pro"
+      "https://app.example.com/signup?utm_source=ads&token=secret&email=a@b.com&tab=pro&source=photo%3A1234&ref=userID"
     ),
     "/signup?utm_source=ads&tab=pro"
   );

@@ -1,0 +1,67 @@
+name: Replay Kit clients
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  javascript:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build:demo
+
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.3.1'
+      - run: npm ci && npm run build
+      - run: gradle -p android test
+      - run: node android/check-ingest.mjs
+
+  apple:
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci && npm run build
+      - name: Compile the library for iOS
+        run: |
+          xcrun --sdk iphoneos swiftc -target arm64-apple-ios15.0 \
+            -sdk "$(xcrun --sdk iphoneos --show-sdk-path)" \
+            -module-name ReplayKitClient -parse-as-library -emit-library -static \
+            -o "$RUNNER_TEMP/libReplayKitClient.a" apple/Sources/ReplayKitClient/*.swift
+      - name: Test Swift and verify iOS and macOS requests against the server
+        run: |
+          export REPLAY_KIT_FIXTURES="$(mktemp -d)"
+          swift test
+          node apple/check-ingest.mjs "$REPLAY_KIT_FIXTURES"

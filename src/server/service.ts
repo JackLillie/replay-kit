@@ -75,9 +75,9 @@ export interface ReplayServiceConfig {
   mcpKey?: string | null;
   /** Optional wrapper around every DB call (e.g. RLS service_role claim wrapper). */
   wrapDbCall?: <T>(fn: () => Promise<T>) => Promise<T>;
-  /** Allow React Native iOS/Android clients sending `x-replay-platform` without Origin header. */
+  /** Allow native clients sending `x-replay-platform` without Origin header. */
   allowNativeClients?: boolean;
-  /** Optional client header key checked for native mobile ingest (`x-replay-client-key`). */
+  /** Optional client header key checked for native ingest (`x-replay-client-key`). */
   mobileClientKey?: string | null;
   /** Path to internal replays dashboard (default "/internal/replays"). */
   replaysPath?: string;

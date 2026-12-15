@@ -153,7 +153,7 @@ function buildToolDefinitions(service: ReplayService) {
           platform: {
             type: "string",
             enum: [...REPLAY_PLATFORMS],
-            description: "Optional platform filter (web, ios, android).",
+            description: `Optional platform filter (${REPLAY_PLATFORMS.join(", ")}).`,
           },
           utmCampaign: { type: "string", description: "Optional UTM campaign filter." },
           inAppOnly: {
@@ -185,7 +185,7 @@ function buildToolDefinitions(service: ReplayService) {
           platform: {
             type: "string",
             enum: [...REPLAY_PLATFORMS],
-            description: "Optional platform filter (web, ios, android).",
+            description: `Optional platform filter (${REPLAY_PLATFORMS.join(", ")}).`,
           },
           utmCampaign: { type: "string", description: "Optional UTM campaign filter." },
           days: {

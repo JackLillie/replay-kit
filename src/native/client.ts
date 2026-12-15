@@ -20,8 +20,8 @@ export interface AsyncKeyValueStorage {
 export interface NativeReplayConfig {
   /** Base URL for ingest endpoints (e.g. "https://api.example.com/api/replays"). */
   apiBaseUrl: string;
-  /** Mobile OS platform. */
-  platform: Extract<ReplayPlatform, "ios" | "android">;
+  /** Native OS platform. */
+  platform: Exclude<ReplayPlatform, "web">;
   /** App version or build string (e.g. "1.4.2"). */
   buildId?: string;
   /** Ordered funnel stage names. */
@@ -176,7 +176,7 @@ function isPermanentDropStatus(status: number): boolean {
 }
 
 /**
- * Pure TypeScript React Native (iOS & Android) replay/heatmap/funnel client.
+ * Pure TypeScript React Native replay/heatmap/funnel client.
  * Zero native-module dependencies — works in Expo managed workflow and bare RN.
  */
 export class NativeReplayClient {
@@ -207,7 +207,11 @@ export class NativeReplayClient {
   private offlineQueue: QueuedBatchEntry[] = [];
   private recentTaps: Array<{ x: number; y: number; ts: number }> = [];
   private emittedCount = 0;
-  private flushing = false;
+  private flushFinished: Promise<void> | null = null;
+  private generation = 0;
+  private revoked = false;
+  private activeRequest: AbortController | null = null;
+  private storageWrites = Promise.resolve();
   private flushTimer: ReturnType<typeof setInterval> | null = null;
   private hydratePromise: Promise<void> | null = null;
   private nextRetryAtMs = 0;
@@ -259,6 +263,7 @@ export class NativeReplayClient {
   }
 
   private isConsented(): boolean {
+    if (this.revoked) return false;
     if (!this.config.consentCheck) return true;
     try {
       return Boolean(this.config.consentCheck());
@@ -296,10 +301,11 @@ export class NativeReplayClient {
       this.hydratePromise = Promise.resolve();
       return this.hydratePromise;
     }
+    const generation = this.generation;
     this.hydratePromise = (async () => {
       try {
         const raw = await this.config.storage!.getItem(this.config.queueStorageKey);
-        if (!raw) return;
+        if (generation !== this.generation || !raw) return;
         const parsed: unknown = JSON.parse(raw);
         if (!Array.isArray(parsed)) return;
         const restored: QueuedBatchEntry[] = [];
@@ -334,7 +340,13 @@ export class NativeReplayClient {
     return this.hydratePromise;
   }
 
-  private async persistQueue(): Promise<void> {
+  // Serialize removals behind pending writes so opting out cannot leave a stale batch on disk.
+  private persistQueue(): Promise<void> {
+    this.storageWrites = this.storageWrites.then(() => this.writeQueue());
+    return this.storageWrites;
+  }
+
+  private async writeQueue(): Promise<void> {
     if (!this.config.storage) return;
     try {
       if (this.offlineQueue.length === 0) {
@@ -665,6 +677,7 @@ export class NativeReplayClient {
       return fetchFn(url, { method: "POST", headers, body });
     }
     const controller = new AbortController();
+    this.activeRequest = controller;
     const timer = setTimeout(() => {
       controller.abort();
     }, this.config.requestTimeoutMs);
@@ -677,25 +690,25 @@ export class NativeReplayClient {
       });
     } finally {
       clearTimeout(timer);
+      if (this.activeRequest === controller) this.activeRequest = null;
     }
   }
 
   async flush(options?: { force?: boolean }): Promise<{ sent: number; queued: number }> {
-    await this.hydrateQueue();
-
+    const generation = this.generation;
+    if (this.revoked) return { sent: 0, queued: 0 };
+    if (this.isConsented()) await this.hydrateQueue();
+    if (generation !== this.generation) return { sent: 0, queued: 0 };
     if (!this.isConsented()) {
-      this.pendingEvents = [];
-      this.offlineQueue = [];
-      await this.persistQueue();
+      await this.discardQueue();
       return { sent: 0, queued: 0 };
     }
 
     this.enqueuePendingBatches();
 
-    if (this.flushing || this.offlineQueue.length === 0) {
-      if (this.offlineQueue.length > 0) {
-        await this.persistQueue();
-      }
+    if (this.flushFinished || this.offlineQueue.length === 0) {
+      // Wait for delivery and persistence before reporting the remaining queue.
+      if (this.flushFinished) await this.flushFinished;
       return { sent: 0, queued: this.offlineQueue.length };
     }
 
@@ -706,7 +719,8 @@ export class NativeReplayClient {
       return { sent: 0, queued: this.offlineQueue.length };
     }
 
-    this.flushing = true;
+    let finish!: () => void;
+    this.flushFinished = new Promise<void>((resolve) => { finish = resolve; });
     let sent = 0;
     const url = `${this.config.apiBaseUrl}/heatmap`;
     const headers: Record<string, string> = {
@@ -719,6 +733,11 @@ export class NativeReplayClient {
 
     try {
       while (this.offlineQueue.length > 0) {
+        if (generation !== this.generation) break;
+        if (!this.isConsented()) {
+          await this.discardQueue();
+          break;
+        }
         const entry = this.offlineQueue[0];
         let body: string;
         try {
@@ -729,7 +748,8 @@ export class NativeReplayClient {
         }
         try {
           const res = await this.postWithTimeout(url, headers, body);
-          if (res.ok) {
+          if (generation !== this.generation) break;
+          if (res.ok && res.status !== 204) {
             this.offlineQueue.shift();
             sent += 1;
             this.consecutiveFailures = 0;
@@ -753,6 +773,7 @@ export class NativeReplayClient {
             break;
           }
         } catch {
+          if (generation !== this.generation) break;
           entry.attempts += 1;
           if (entry.attempts >= this.config.maxRetriesPerBatch) {
             this.offlineQueue.shift();
@@ -767,9 +788,13 @@ export class NativeReplayClient {
           break;
         }
       }
-      await this.persistQueue();
+      if (generation === this.generation) {
+        if (this.isConsented()) await this.persistQueue();
+        else await this.discardQueue();
+      }
     } finally {
-      this.flushing = false;
+      this.flushFinished = null;
+      finish();
     }
 
     return { sent, queued: this.offlineQueue.length };
@@ -786,7 +811,23 @@ export class NativeReplayClient {
     this.nextRetryAtMs = 0;
   }
 
+  private discardQueue(): Promise<void> {
+    this.dispose();
+    // A delayed storage read must never resurrect the previous session.
+    this.hydratePromise = Promise.resolve();
+    return this.persistQueue();
+  }
+
+  /** Discard pending data, cancel delivery and retire this client. Create a new one after opt-in. */
+  revokeConsent(): Promise<void> {
+    if (this.revoked) return this.storageWrites;
+    this.revoked = true;
+    return this.discardQueue();
+  }
+
   dispose(): void {
+    this.generation++;
+    this.activeRequest?.abort();
     this.reset();
     this.offlineQueue = [];
   }

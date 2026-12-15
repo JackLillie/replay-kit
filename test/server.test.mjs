@@ -731,3 +731,45 @@ test("events keep their own time in the session, not the batch arrival time", as
   // A client that sends no time falls back to the arrival time, as before.
   assert.equal(at("#legacy") - started, 10_000);
 });
+
+test("native timelines use matching platforms and an optional client key on both adapters", async () => {
+  const db = createMockDb();
+  const service = createReplayService({
+    db, tablePrefix: "demo_", siteOrigin: "https://example.com",
+    allowNativeClients: true, mobileClientKey: "example-client",
+  });
+  const next = createNextReplayHandlers(service);
+  const express = createExpressReplayHandlers(service);
+  for (const platform of ["ios", "android", "macos", "windows"]) {
+    const headers = { "user-agent": "Example/1.0", "x-replay-platform": platform, "x-replay-client-key": "example-client" };
+    const body = {
+      sessionId: "native_" + platform, platform, path: "screen:Plans",
+      deviceType: "desktop", viewportW: 1200, viewportH: 800,
+      events: [{ kind: "screen_view", targetKey: "screen:Plans" }],
+    };
+    const check = async (h, data, expected) => {
+      const request = new Request("https://example.com/replays/heatmap", {
+        method: "POST", headers: h, body: JSON.stringify(data),
+      });
+      assert.equal((await next.handleHeatmapPost(request)).status, expected);
+      const res = { status(code) { this.code = code; return this; }, json() {}, end() {} };
+      await express.heatmapPost({ headers: h, body: data }, res);
+      assert.equal(res.code, expected);
+    };
+    assert.equal(isAllowedReplayOrigin(headers, { allowedOrigins: [] }), false);
+    await check(headers, body, 202);
+    await check(headers, { ...body, platform: "web" }, 204);
+    await check({ origin: "https://example.com", "user-agent": "Example/1.0" }, body, 204);
+    await check({ ...headers, origin: "https://other.example" }, body, 204);
+    await check({ ...headers, "x-replay-client-key": "incorrect" }, body, 204);
+    assert.equal(db.events.filter((event) => event.platform === platform).length, 2);
+
+    const meta = Buffer.from(JSON.stringify({ ...body, seq: 0 })).toString("base64url");
+    const chunk = new Request("https://example.com/replays/chunk?m=" + meta, {
+      method: "POST", headers, body: gzipSync("[]"),
+    });
+    assert.equal((await next.handleChunkPost(chunk)).status, 204);
+  }
+  assert.equal(db.events.length, 8);
+  assert.equal(db.chunks.size, 0);
+});

@@ -486,7 +486,7 @@ export function HeatmapDashboard(props: HeatmapDashboardProps) {
     drawHeatmapCanvasRef.current();
   }, [iframeDocHeight]);
 
-  const isWebPath = path.startsWith("/");
+  const isWebPath = (!platform || platform === "web") && path.startsWith("/");
   const previewSrc = isWebPath
     ? `${(props.previewOrigin ?? "").replace(/\/+$/, "")}${path}?${HEATMAP_PREVIEW_PARAM}=1`
     : "";
@@ -563,6 +563,8 @@ export function HeatmapDashboard(props: HeatmapDashboardProps) {
             <option value="web">Web</option>
             <option value="ios">iOS</option>
             <option value="android">Android</option>
+            <option value="macos">macOS</option>
+            <option value="windows">Windows</option>
           </select>
 
           <select

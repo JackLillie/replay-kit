@@ -3,3 +3,5 @@ dist/
 demo/dist/
 *.tgz
 .DS_Store
+.build/
+.swiftpm/

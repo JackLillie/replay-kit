@@ -13,6 +13,7 @@ import {
   extractCountryCode,
   extractInAppBrowser,
   isAllowedReplayOrigin,
+  matchesReplayPlatform,
   isBotOrPrefetchHeaders,
   validateGzippedRrwebChunk,
 } from "./guards";
@@ -193,7 +194,7 @@ export function createNextReplayHandlers(
           400
         );
       }
-      if (!service.isAllowedPath(parsed.data.path)) {
+      if (!matchesReplayPlatform(request.headers, parsed.data.platform) || !service.isAllowedPath(parsed.data.path)) {
         return new Response(null, { status: 204 });
       }
       if (isSyntheticClickBatch(parsed.data.events)) {
@@ -240,7 +241,11 @@ export function createNextReplayHandlers(
       if (!metaParsed.success) {
         return jsonResponse({ error: "invalid_chunk_meta" }, 400);
       }
-      if (!service.isAllowedPath(metaParsed.data.path)) {
+      if (
+        metaParsed.data.platform !== "web" ||
+        !matchesReplayPlatform(request.headers, "web") ||
+        !service.isAllowedPath(metaParsed.data.path)
+      ) {
         return new Response(null, { status: 204 });
       }
 
@@ -524,6 +529,7 @@ export function createExpressReplayHandlers(
         return;
       }
       if (
+        !matchesReplayPlatform(req.headers, parsed.data.platform) ||
         !service.isAllowedPath(parsed.data.path) ||
         isSyntheticClickBatch(parsed.data.events)
       ) {
@@ -572,7 +578,11 @@ export function createExpressReplayHandlers(
         res.status(400).json({ error: "invalid_chunk_meta" });
         return;
       }
-      if (!service.isAllowedPath(metaParsed.data.path)) {
+      if (
+        metaParsed.data.platform !== "web" ||
+        !matchesReplayPlatform(req.headers, "web") ||
+        !service.isAllowedPath(metaParsed.data.path)
+      ) {
         res.status(204).end();
         return;
       }

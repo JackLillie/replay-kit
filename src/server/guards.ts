@@ -1,6 +1,8 @@
 import { gunzipSync } from "node:zlib";
 import {
   SESSION_REPLAY_LIMITS,
+  NATIVE_REPLAY_PLATFORMS,
+  type ReplayPlatform,
   detectInAppBrowser,
   isAutomationBrandHeader,
   isAutomationUserAgent,
@@ -34,10 +36,19 @@ function getNormalizedOriginSet(
 
 export interface OriginGuardOptions {
   allowedOrigins: readonly string[];
-  /** Allow mobile native clients (iOS/Android) that omit browser Origin headers. */
+  /** Allow native clients that omit browser Origin headers. */
   allowNativeClients?: boolean;
   /** Optional static client key checked on `x-replay-client-key` for native clients. */
   mobileClientKey?: string | null;
+}
+
+function replayRequestPlatform(headers: HeaderBag): string {
+  return getHeader(headers, "x-replay-platform")?.trim().toLowerCase() || "web";
+}
+
+/** Check after parsing so a native header cannot authorize a browser payload or vice versa. */
+export function matchesReplayPlatform(headers: HeaderBag, platform: ReplayPlatform): boolean {
+  return replayRequestPlatform(headers) === platform;
 }
 
 export function isAllowedReplayOrigin(
@@ -48,12 +59,11 @@ export function isAllowedReplayOrigin(
   const referer = getHeader(headers, "referer");
   const candidate = origin || referer;
 
-  if (!candidate) {
-    if (!options.allowNativeClients) return false;
-    const platform = (getHeader(headers, "x-replay-platform") ?? "")
-      .trim()
-      .toLowerCase();
-    if (platform !== "ios" && platform !== "android") return false;
+  const platform = replayRequestPlatform(headers);
+  if (platform !== "web") {
+    if (!options.allowNativeClients || !NATIVE_REPLAY_PLATFORMS.some((os) => os === platform)) {
+      return false;
+    }
     const expectedMobileKey = options.mobileClientKey?.trim();
     if (expectedMobileKey) {
       const provided = (getHeader(headers, "x-replay-client-key") ?? "").trim();
@@ -61,8 +71,9 @@ export function isAllowedReplayOrigin(
         return false;
       }
     }
-    return true;
+    if (!candidate) return true;
   }
+  if (!candidate) return false;
 
   try {
     const parsedOrigin = new URL(candidate).origin;

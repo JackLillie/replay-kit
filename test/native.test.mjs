@@ -214,3 +214,91 @@ test("React Native SDK enforces batch chunking, hydration concurrency, timeouts,
   timeoutClient.handleAppStateChange("background");
   timeoutClient.dispose();
 });
+
+test("revocation cancels delivery and discards the rest of the queue", async () => {
+  let calls = 0;
+  let ready;
+  const running = new Promise(resolve => { ready = resolve; });
+  const client = createNativeReplayClient({
+    apiBaseUrl: "https://example.com/api/replays", platform: "windows", flushIntervalMs: 0,
+    fetchImpl: (url, init) => new Promise((resolve, reject) => {
+      calls++;
+      init.signal.addEventListener("abort", () => reject(new Error("aborted")));
+      ready(init.signal);
+    }),
+  });
+  client.trackScreen("Home");
+  client.startSession({ screen: "Plans", viewportW: 900, viewportH: 700 });
+  const result = client.flush();
+  const signal = await running;
+  await client.revokeConsent();
+  assert.equal(signal.aborted, true);
+  assert.deepEqual(await result, { sent: 0, queued: 0 });
+  client.trackScreen("Home");
+  assert.equal(client.getSessionId(), null);
+  assert.equal(calls, 1);
+});
+
+test("revocation during queue hydration prevents stale uploads and storage writes", async () => {
+  let resume;
+  const storage = new Map();
+  const client = createNativeReplayClient({
+    apiBaseUrl: "https://example.com/api/replays", platform: "macos", flushIntervalMs: 0,
+    storage: {
+      getItem: () => new Promise(resolve => { resume = resolve; }),
+      setItem: (key, value) => storage.set(key, value),
+      removeItem: key => storage.delete(key),
+    },
+    fetchImpl: async () => { throw Error("unexpected delivery"); },
+  });
+  client.trackScreen("Home");
+  const sending = client.flush();
+  await client.revokeConsent();
+  resume('[{"sessionId":"old_session","path":"screen:Home"}]');
+  assert.deepEqual(await sending, { sent: 0, queued: 0 });
+  assert.equal(client.getQueuedBatchCount(), 0);
+  assert.equal(storage.size, 0);
+});
+
+test("revocation removes pending storage writes and skips future reads", async () => {
+  let reads = 0, stored, releaseWrite, notify;
+  const pending = new Promise(resolve => { notify = resolve; });
+  const client = createNativeReplayClient({
+    apiBaseUrl: "https://example.com/api/replays", platform: "ios", flushIntervalMs: 0,
+    storage: {
+      getItem: () => { reads++; return null; },
+      setItem: (key, value) => new Promise(resolve => {
+        releaseWrite = () => { stored = value; resolve(); };
+        notify();
+      }),
+      removeItem: () => { stored = undefined; },
+    },
+    fetchImpl: async () => new Response(null, { status: 503 }),
+  });
+  client.trackScreen("Home");
+  const sending = client.flush();
+  await pending;
+  const removal = client.revokeConsent();
+  releaseWrite();
+  await Promise.all([sending, removal, client.flush()]);
+  assert.equal(reads, 1);
+  assert.equal(stored, undefined);
+});
+
+test("a changed consent predicate prevents the next queued request", async () => {
+  let allowed = true, calls = 0;
+  const client = createNativeReplayClient({
+    apiBaseUrl: "https://example.com/api/replays", platform: "ios", flushIntervalMs: 0,
+    consentCheck: () => allowed,
+    fetchImpl: async () => {
+      calls++;
+      allowed = false;
+      return new Response(null, { status: 202 });
+    },
+  });
+  client.trackScreen("Home");
+  client.startSession({ screen: "Plans", viewportW: 390, viewportH: 844 });
+  assert.deepEqual(await client.flush(), { sent: 1, queued: 0 });
+  assert.equal(client.getSessionId(), null);
+  assert.equal(calls, 1);
+});

@@ -3,7 +3,8 @@ export const SESSION_REPLAY_RETENTION_DAYS = 30;
 export const VIEWPORT_BUCKETS = ["mobile", "tablet", "desktop"] as const;
 export type ViewportBucket = (typeof VIEWPORT_BUCKETS)[number];
 
-export const REPLAY_PLATFORMS = ["web", "ios", "android"] as const;
+export const NATIVE_REPLAY_PLATFORMS = ["ios", "android", "macos", "windows"] as const;
+export const REPLAY_PLATFORMS = ["web", ...NATIVE_REPLAY_PLATFORMS] as const;
 export type ReplayPlatform = (typeof REPLAY_PLATFORMS)[number];
 
 export const HEATMAP_EVENT_KINDS = [
@@ -71,14 +72,12 @@ export const DEFAULT_ALLOWED_QUERY_PARAMS: ReadonlySet<string> = new Set([
   "variant",
   "tab",
   "plan",
-  "source",
   "lang",
   "utm_source",
   "utm_medium",
   "utm_campaign",
   "utm_content",
   "utm_term",
-  "ref",
 ]);
 
 export const HEATMAP_VIEWPORT_PRESETS: Record<
