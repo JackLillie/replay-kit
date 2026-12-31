@@ -388,7 +388,7 @@ export async function handleMcpJsonRpcMessage(
           },
           serverInfo: {
             name: options.serverName ?? "replay-kit-mcp",
-            version: options.serverVersion ?? "0.2.0",
+            version: options.serverVersion ?? "0.3.0",
           },
           instructions:
             options.instructions ?? buildDefaultInstructions(service),

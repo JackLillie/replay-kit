@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
+import { readFileSync } from "node:fs";
 import {
   createPathResolver,
   detectInAppBrowser,
@@ -87,6 +88,39 @@ test("redactPiiText and sanitizeReplayUrl scrub sensitive patterns", () => {
     sanitizeReplayUrl("screen:Profile/alice@example.com"),
     "screen:Profile/[email]"
   );
+});
+
+test("published recorder and core bundles do not require RegExp lookbehind", () => {
+  for (const entry of ["web", "core"]) {
+    for (const ext of ["mjs", "cjs"]) {
+      const url = new URL(`../dist/${entry}.${ext}`, import.meta.url);
+      assert.doesNotMatch(readFileSync(url, "utf8"), /\(\?<[=!]/);
+    }
+  }
+});
+
+test("PII replacements preserve boundaries and skip invalid candidates", () => {
+  for (const [value, mask] of [
+    ["a@b.co", "[email]"],
+    ["a%40b.co", "[email]"],
+    ["eyJabcdefgh.eyJabcdefgh.abcdefgh", "[secret]"],
+    ["123-45-6789", "[ssn]"],
+    ["4111 1111 1111 1111", "[card]"],
+    ["(555)234-5678", "[phone]"],
+    ["+44 7911 123456", "[phone]"],
+    ["192.168.100.200", "192.168.100.200"],
+    ["4111111111111112", "4111111111111112"],
+  ]) {
+    for (const sep of [",", "\n", "😀", "$", "\0"]) {
+      assert.equal(redactPiiText(value + sep + value), mask + sep + mask);
+    }
+  }
+  for (const value of [
+    "x".repeat(65) + "@b.co", "x".repeat(65) + "%40b.co",
+    "_eyJabcdefgh.eyJabcdefgh.abcdefgh", "0123-45-6789",
+  ]) {
+    assert.equal(redactPiiText(value), value);
+  }
 });
 
 test("bot, in-app browser, synthetic click burst, and schema guards", () => {

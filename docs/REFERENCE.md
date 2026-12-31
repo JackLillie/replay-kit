@@ -180,7 +180,7 @@ Choose the [Swift package](../apple/README.md) for iOS or macOS, the [Kotlin lib
 3. Use a fixed vocabulary for screens, actions and milestones. Keep account data, typed text, file names, URLs and identifiers out of every field. In the dashboard, select a platform and turn off the recordings-only filter. A native visit shows an event timeline. Heatmaps group visits by entry screen.
 4. Verify a synthetic request returns 202 and inspect its stored markers. A 204 can indicate discarded input. Schedule retention and restrict access to internal routes, including MCP.
 
-Build the server from this revision for desktop support and stricter platform validation. Run `npm ci && npm run build && npm pack` and install the resulting archive in the consuming app. The npm 0.2.0 server supports iOS and Android.
+Use replay-kit 0.3.0 or later for desktop support and stricter platform validation. Run `npm ci && npm run build && npm pack` and install the resulting archive in the consuming app. The npm 0.2.0 server supports iOS and Android.
 
 ## React Native (`replay-kit/native`)
 
