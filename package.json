@@ -1,6 +1,6 @@
 {
   "name": "replay-kit",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "First-party session replays, click/tap/scroll heatmaps, React Native analytics, internal dashboards, and a stateless MCP server backed by PostgreSQL.",
   "author": "Jack Lillie",
   "license": "MIT",

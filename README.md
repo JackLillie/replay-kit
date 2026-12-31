@@ -27,7 +27,7 @@ What you install:
 
 Native clients send only interactions you instrument. They never record screen video, inspect views or read text fields. Use fixed screen and control names. Enable native ingestion on the [server](./docs/REFERENCE.md#native-clients) and include each entry screen in its tracked paths.
 
-The Swift and Kotlin clients are available from this repository. The desktop platform filters, strict web path list and TypeScript revocation method require a build from the current source. The published npm package at 0.2.0 supports iOS and Android ingestion.
+The Swift and Kotlin clients are available from this repository. The desktop platform filters, strict web path list and TypeScript revocation method require replay-kit 0.3.0 or later.
 
 ## Five-minute quickstart (Next.js App Router)
 

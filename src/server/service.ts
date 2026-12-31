@@ -322,6 +322,7 @@ export class ReplayService {
           $27, $28, $31, $29, $30
         )
         ON CONFLICT (session_id) DO UPDATE SET
+          started_at = LEAST(${this.tables.qualifiedReplay}.started_at, EXCLUDED.started_at),
           duration_ms = GREATEST(${this.tables.qualifiedReplay}.duration_ms, EXCLUDED.duration_ms),
           max_scroll_pct = GREATEST(${this.tables.qualifiedReplay}.max_scroll_pct, EXCLUDED.max_scroll_pct),
           click_count = GREATEST(${this.tables.qualifiedReplay}.click_count, EXCLUDED.click_count),
@@ -370,8 +371,8 @@ export class ReplayService {
           datePrefix,
           now,
           expiresAt,
-          // The batch says how long the session had been running when it was sent,
-          // so the first batch dates the real start even if it arrives minutes in.
+          // Keep the earliest estimate across both upload paths: retries and
+          // network delay can move receipt later than the first navigation.
           new Date(now.getTime() - batch.durationMs),
         ]
       );
@@ -500,9 +501,10 @@ export class ReplayService {
           $13, $14, $15, $16, $17,
           $18, $19, $20, $21, $22,
           $23, $24, $25, $26,
-          false, $27, $28, $29, $29, $30
+          false, $27, $28, $31, $29, $30
         )
         ON CONFLICT (session_id) DO UPDATE SET
+          started_at = LEAST(${this.tables.qualifiedReplay}.started_at, EXCLUDED.started_at),
           duration_ms = GREATEST(${this.tables.qualifiedReplay}.duration_ms, EXCLUDED.duration_ms),
           max_scroll_pct = GREATEST(${this.tables.qualifiedReplay}.max_scroll_pct, EXCLUDED.max_scroll_pct),
           click_count = GREATEST(${this.tables.qualifiedReplay}.click_count, EXCLUDED.click_count),
@@ -552,6 +554,9 @@ export class ReplayService {
           datePrefix,
           now,
           expiresAt,
+          // Chunks can arrive before the first heatmap. Only backdate the
+          // session start, never the storage prefix, last sighting or expiry.
+          new Date(now.getTime() - meta.durationMs),
         ]
       );
 

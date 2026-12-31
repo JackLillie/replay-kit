@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { gzipSync } from "node:zlib";
+import { chunkMetaSchema, heatmapBatchSchema, SESSION_REPLAY_LIMITS } from "../dist/core.mjs";
 import {
   ReplayStorage,
   buildSafeR2ChunkKey,
@@ -34,10 +35,15 @@ function createMockDb() {
         const hasReplay = s.includes("has_replay,");
         const sessionId = params[1];
         const existing = sessions.get(sessionId);
-        const nowIso = new Date().toISOString();
+        assert.match(s, /\$27, \$28, \$31, \$29, \$30 \) ON CONFLICT/);
+        assert.ok(s.includes("started_at = LEAST(demo_session_replay.started_at, EXCLUDED.started_at)"));
+        const started = params[30].toISOString();
+        const nowIso = params[28].toISOString();
         const row = existing
           ? {
               ...existing,
+              started_at: existing.started_at < started ? existing.started_at : started,
+              expires_at: params[29].toISOString(),
               duration_ms: Math.max(existing.duration_ms, params[17]),
               max_scroll_pct: Math.max(existing.max_scroll_pct, params[18]),
               click_count: Math.max(existing.click_count, params[19]),
@@ -82,10 +88,9 @@ function createMockDb() {
               total_bytes: 0,
               storage_backend: params[26],
               r2_date_prefix: params[27],
-              started_at:
-                params[30] instanceof Date ? params[30].toISOString() : nowIso,
+              started_at: started,
               last_seen_at: nowIso,
-              expires_at: new Date(Date.now() + 86400000).toISOString(),
+              expires_at: params[29].toISOString(),
             };
         sessions.set(sessionId, row);
         return { rows: [row], rowCount: 1 };
@@ -730,6 +735,57 @@ test("events keep their own time in the session, not the batch arrival time", as
   assert.equal(at("#second") - started, 9_000);
   // A client that sends no time falls back to the arrival time, as before.
   assert.equal(at("#legacy") - started, 10_000);
+});
+
+test("chunks and heatmaps keep the earliest visit start in either arrival order", async () => {
+  const db = createMockDb();
+  const service = createReplayService({
+    db, tablePrefix: "demo_", siteOrigin: "https://example.com", retentionDays: 1,
+  });
+  const ctx = { country: null, inAppBrowser: null };
+  for (const chunkFirst of [true, false]) {
+    const sessionId = chunkFirst ? "chunk_first" : "heatmap_first";
+    const base = { sessionId, path: "/", deviceType: "desktop", viewportW: 1280, viewportH: 800 };
+    const row = () => db.sessions.get(sessionId);
+    const chunk = (durationMs, seq) => service.ingestReplayChunk(
+      chunkMetaSchema.parse({ ...base, durationMs, seq }), gzipSync("[]"), ctx
+    );
+    const batch = (durationMs) => service.ingestHeatmapBatch(
+      heatmapBatchSchema.parse({
+        ...base, durationMs, events: [{ kind: "navigation", targetKey: "/", tMs: 0 }],
+      }), ctx
+    );
+    const [first, second] = chunkFirst ? [chunk, batch] : [batch, chunk];
+    await first(11_380, 0);
+    const initial = row();
+    assert.equal(Date.parse(initial.last_seen_at) - Date.parse(initial.started_at), 11_380);
+    assert.equal(Date.parse(initial.expires_at) - Date.parse(initial.last_seen_at), 86_400_000);
+    assert.equal(initial.r2_date_prefix, initial.last_seen_at.slice(0, 10));
+    if (!chunkFirst) assert.equal(initial.started_at, db.events.at(-1).created_at);
+
+    // A less delayed upload can correct the estimate in either direction of delivery.
+    await second(30_000, 0);
+    const corrected = row().started_at;
+    assert.ok(corrected < initial.started_at);
+    assert.equal(Date.parse(row().last_seen_at) - Date.parse(corrected), 30_000);
+    if (chunkFirst) assert.equal(corrected, db.events.at(-1).created_at);
+
+    await chunk(1_000, 1);
+    assert.equal(row().started_at, corrected);
+    await batch(0);
+    assert.equal(row().started_at, corrected);
+    assert.equal(row().duration_ms, 30_000);
+    assert.equal(row().r2_date_prefix, initial.r2_date_prefix);
+    assert.equal(Date.parse(row().expires_at) - Date.parse(row().last_seen_at), 86_400_000);
+  }
+});
+
+test("chunk elapsed time defaults to zero and stays within the session cap", () => {
+  const meta = { sessionId: "time_bounds", path: "/", deviceType: "mobile", viewportW: 390, viewportH: 844, seq: 0 };
+  assert.equal(chunkMetaSchema.parse(meta).durationMs, 0);
+  for (const durationMs of [-1, 1.5, Infinity, SESSION_REPLAY_LIMITS.maxSessionDurationMs + 1]) {
+    assert.equal(chunkMetaSchema.safeParse({ ...meta, durationMs }).success, false);
+  }
 });
 
 test("native timelines use matching platforms and an optional client key on both adapters", async () => {

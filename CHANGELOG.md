@@ -2,7 +2,10 @@
 
 All notable changes to `replay-kit` are documented in this file.
 
-## Unreleased
+## [0.3.0]
+
+- Removed lookbehind from the seven PII patterns so the recorder loads in Safari before 16.4. The text scrubber keeps the same boundaries and replacements.
+- Date the visit from the elapsed time on either a recording chunk or a heatmap batch, whichever arrives first. Later uploads can correct the start earlier but never move it later. Storage keys, expiry and the event format are unchanged.
 
 - Added opt-in Swift and Kotlin clients for screen, tap, scroll and milestone events, with in-memory retries and tests against the JavaScript server.
 - Added macOS and Windows platform filters, validated matching native request headers and payloads, and restricted DOM uploads to web clients.
